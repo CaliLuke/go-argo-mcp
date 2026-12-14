@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"time"
-	"unicode/utf8"
 
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 	"github.com/CaliLuke/go-argo-mcp/internal/version"
@@ -24,16 +23,22 @@ func (s *ArgoService) GetServerContext(ctx context.Context) (*genargo.ServerCont
 	if !result.ArgoConfigured {
 		return result, nil
 	}
-	result.ArgoStatus = "unavailable"
 	versionCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	upstream, err := s.client.GetVersion(versionCtx)
 	if parentErr := ctx.Err(); parentErr != nil {
 		return nil, parentErr
 	}
-	if err == nil && upstream != "" && utf8.ValidString(upstream) && len(upstream) <= 256 {
-		result.ArgoStatus = "available"
-		result.ArgoVersion = &upstream
+	if err != nil {
+		reason, status := classifyArgoFailure(err)
+		result.ArgoStatus = "unavailable"
+		result.ArgoStatusReason = &reason
+		if status != 0 {
+			result.ArgoHTTPStatus = &status
+		}
+		return result, nil
 	}
+	result.ArgoStatus = "available"
+	result.ArgoVersion = &upstream
 	return result, nil
 }

@@ -275,7 +275,7 @@ Verify the installed binary:
 go-argo-mcp --version
 ```
 
-Or build it directly with Go 1.27.3:
+Or build it directly with Go 1.27.5:
 
 ```bash
 go install github.com/CaliLuke/go-argo-mcp/cmd/go-argo-mcp@latest
@@ -333,7 +333,7 @@ In HTTP mode, the MCP client does not launch the binary. Keep `go-argo-mcp` runn
 | `http-stateless` | Sessionless Streamable HTTP at `/rpc`, plus `/healthz` |
 | `stdio` | MCP JSON-RPC over stdin/stdout; no network listener |
 
-Stateless HTTP accepts protocol traffic through `POST` only. It returns `405 Method Not Allowed` for `GET` and `DELETE`, emits no MCP session ID, and does not provide subscriptions, replay, or server-to-client requests. Startup rejects `MCPGODEBUG=allowsessionsinstateless=1`, because that SDK compatibility flag restores session behavior.
+Stateless HTTP accepts protocol traffic through `POST` only. It returns `405 Method Not Allowed` for `GET` and `DELETE`, emits no MCP session ID, and does not provide subscriptions, replay, or server-to-client requests. For MCP protocol version `2026-07-28` and later, disconnecting an HTTP request cancels its in-flight tool call.
 
 In stdio mode, `ARGO_MCP_ADDR` is ignored. Stdout is reserved for MCP JSON-RPC frames; operational logs use stderr. Audit and telemetry retain their configured destinations, and audit paths that resolve to stdout are rejected before the SDK starts. EOF, SIGINT, and SIGTERM close the transport, audit writer, and telemetry runtime. HTTP signals stop accepting new work and allow in-flight requests up to five seconds to finish before forced shutdown.
 
@@ -439,8 +439,9 @@ and `restart_successful` value. A termination token also binds the reason.
 | `MCP_AUDIT_ENABLED` | `true` | Append MCP tool-call audit records |
 | `MCP_AUDIT_FILE` | `./mcp-audit.log` | JSONL audit destination |
 | `OTEL_ENABLED` | `false` | Enable Loom OpenTelemetry bootstrap |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | OTLP HTTP collector endpoint |
-| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Use insecure OTLP transport |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | OTLP collector base URL or host and port. A URL's scheme sets TLS. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | Trace and log export transport, either `http/protobuf` or `grpc` |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Use insecure OTLP transport for a host-and-port endpoint |
 | `OTEL_EXPORTER_OTLP_HEADERS` | empty | Comma-separated OTLP headers |
 
 Audit arguments redact keys containing `token`, `password`, or `secret`. Audit
@@ -555,7 +556,7 @@ requires the CLI version and MCP initialization identity to match. Use the same
 check on a downloaded release binary:
 
 ```sh
-go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.2
+go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.3
 ```
 
 Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows. The release workflow then renders a checksummed macOS cask and multi-platform formula with `cmd/render-homebrew-formula` and commits both to `CaliLuke/homebrew-tap`. The repository must define a `HOMEBREW_TAP_GITHUB_TOKEN` Actions secret. Use a fine-grained personal access token limited to the `CaliLuke/homebrew-tap` repository with Contents read and write permission and Metadata read permission.
@@ -576,7 +577,7 @@ The test suite includes focused HTTP client tests, confirmation and namespace-po
 - `argo_not_found`: check the resource name and namespace.
 - `argo_access_denied`: check Argo credentials and RBAC permissions.
 - `argo_request_rejected`: check the tool inputs and current resource state.
-- `argo_api_error`: a network or server failure may be temporary; retry after checking Argo availability.
+- `argo_api_error` includes a recovery hint for the failure. If `get_server_context` reports `argo_status: "unavailable"`, check `argo_status_reason` for the failure category and `argo_http_status` for the upstream status when a response arrived.
 - An error after mutation dispatch can have an uncertain outcome. Check the workflow state before you retry the mutation.
 - `namespace_denied`: choose a namespace permitted by `MCP_NAMESPACES_ALLOW` and not present in `MCP_NAMESPACES_DENY`.
 - TLS hostname failures: set `ARGO_TLS_SERVER_NAME` to the certificate name. Use `ARGO_INSECURE_SKIP_TLS_VERIFY=true` only for an explicitly trusted development endpoint.

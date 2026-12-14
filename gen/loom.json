@@ -1,5 +1,5 @@
 {
-  "loom_version": "v1.10.0-alpha.17",
+  "loom_version": "v1.14.0",
   "design_package": "github.com/CaliLuke/go-argo-mcp/design",
-  "design_digest": "6579cafefafa3a170b43af31b83594cf83fc37b297db0378c05b74e85e7227bc"
+  "design_digest": "0c4abe7d7ffeb7d7e16703604642e29fa04c6eb78db94fc64a06c9a72a2698a9"
 }

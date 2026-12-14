@@ -67,37 +67,6 @@ func TestKubernetesConfigurationIsExplicitAndComplete(t *testing.T) {
 	}
 }
 
-func TestStatelessRejectsSessionCompatibilityFlagConfig(t *testing.T) {
-	tests := []struct {
-		name      string
-		value     string
-		wantError bool
-	}{
-		{name: "enabled", value: "other=1,allowsessionsinstateless=1", wantError: true},
-		{name: "whitespace around key", value: "allowsessionsinstateless =1", wantError: true},
-		{name: "whitespace around value", value: "allowsessionsinstateless= 1", wantError: true},
-		{name: "last duplicate enables", value: "allowsessionsinstateless=0,allowsessionsinstateless=1", wantError: true},
-		{name: "last duplicate disables", value: "allowsessionsinstateless=1,allowsessionsinstateless=0"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := ConfigFromLookup(func(key string) (string, bool) {
-				switch key {
-				case "ARGO_MCP_TRANSPORT":
-					return "http-stateless", true
-				case "MCPGODEBUG":
-					return tt.value, true
-				default:
-					return "", false
-				}
-			})
-			if (err != nil) != tt.wantError {
-				t.Fatalf("ConfigFromLookup error = %v, wantError %t", err, tt.wantError)
-			}
-		})
-	}
-}
-
 func TestStdioRejectsStdoutAudit(t *testing.T) {
 	procPath := filepath.Join("/proc", strconv.Itoa(os.Getpid()), "fd", "1")
 	paths := []string{"/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", procPath}

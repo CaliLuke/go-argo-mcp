@@ -399,6 +399,10 @@ var ServerContextResult = Type("ServerContextResult", func() {
 	Attribute("argo_configured", Boolean, "Whether Argo is configured")
 	Attribute("kubernetes_configured", Boolean, "Whether Kubernetes diagnostics are configured")
 	Attribute("argo_status", String, "Argo context status", func() { Enum("unconfigured", "available", "unavailable") })
+	Attribute("argo_status_reason", String, "Sanitized reason when the Argo version probe fails", func() {
+		Enum("http_error", "transport_error", "timeout", "invalid_response", "unknown")
+	})
+	Attribute("argo_http_status", Int, "Upstream HTTP status when a failed version probe received a response")
 	Attribute("argo_version", String, "Upstream Argo version")
 	Attribute("note", String, "Namespace policy and upstream-status context")
 	Required("build_version", "mcp_version", "transport", "default_namespace", "allowed_namespaces", "denied_namespaces", "allow_mutations", "allow_destructive", "require_confirmation", "argo_configured", "kubernetes_configured", "argo_status", "note")

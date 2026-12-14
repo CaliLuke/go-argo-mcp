@@ -49,6 +49,7 @@ func TestHTTPTransportsUseProductionBootstrap(t *testing.T) {
 }
 
 func TestStatelessMethodAndSessionPolicy(t *testing.T) {
+	t.Setenv("MCPGODEBUG", "allowsessionsinstateless=1")
 	argo := httptest.NewServer(http.HandlerFunc(simulatedArgo))
 	defer argo.Close()
 	app, httpServer := newTestApplication(t, appserver.TransportHTTPStateless, argo.URL)
@@ -78,6 +79,63 @@ func TestStatelessMethodAndSessionPolicy(t *testing.T) {
 	defer resp.Body.Close()
 	if got := resp.Header.Get("Mcp-Session-Id"); got != "" {
 		t.Fatalf("stateless response emitted session ID %q", got)
+	}
+}
+
+func TestHTTPDisconnectCancelsArgoRequest(t *testing.T) {
+	for _, mode := range []appserver.Transport{appserver.TransportHTTP, appserver.TransportHTTPStateless} {
+		t.Run(string(mode), func(t *testing.T) {
+			started := make(chan struct{})
+			canceled := make(chan struct{})
+			stop := make(chan struct{})
+			argo := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				select {
+				case <-r.Context().Done():
+					close(canceled)
+				case <-stop:
+				}
+			}))
+			defer argo.Close()
+			app, httpServer := newTestApplication(t, mode, argo.URL)
+			defer closeApplication(t, app)
+			defer httpServer.Close()
+			defer close(stop)
+
+			ctx := testContext(t)
+			client := mcp.NewClient(&mcp.Implementation{Name: "cancellation-test", Version: "1"}, nil)
+			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+				Endpoint: httpServer.URL + "/rpc", DisableStandaloneSSE: true,
+			}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			callCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			callDone := make(chan error, 1)
+			go func() {
+				_, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: "list_workflows"})
+				callDone <- err
+			}()
+			select {
+			case <-started:
+			case err := <-callDone:
+				t.Fatalf("tool returned before reaching Argo: %v", err)
+			case <-ctx.Done():
+				t.Fatal("tool never reached Argo")
+			}
+			cancel()
+			select {
+			case <-canceled:
+			case <-time.After(3 * time.Second):
+				t.Fatal("Argo request continued after the HTTP call was canceled")
+			}
+			if err := <-callDone; err == nil {
+				t.Fatal("canceled call returned successfully")
+			}
+		})
 	}
 }
 
@@ -126,36 +184,6 @@ func TestStdioSIGTERM(t *testing.T) {
 	}
 	if err := waitCommand(child.cmd, 10*time.Second); err != nil {
 		t.Fatalf("child did not exit successfully on SIGTERM: %v; stderr=%s", err, child.stderr.String())
-	}
-}
-
-func TestStatelessRejectsSessionCompatibilityFlag(t *testing.T) {
-	binary := buildBinary(t)
-	for _, value := range []string{
-		"allowsessionsinstateless=1",
-		"allowsessionsinstateless =1",
-		"allowsessionsinstateless= 1",
-		"allowsessionsinstateless=0,allowsessionsinstateless=1",
-	} {
-		t.Run(value, func(t *testing.T) {
-			cmd := exec.Command(binary)
-			cmd.Env = cleanEnv(map[string]string{
-				"ARGO_MCP_TRANSPORT": "http-stateless",
-				"MCPGODEBUG":         value,
-				"MCP_AUDIT_ENABLED":  "false",
-			})
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			if err := cmd.Run(); err == nil {
-				t.Fatal("expected compatibility flag rejection")
-			}
-			if stdout.Len() != 0 {
-				t.Fatalf("startup rejection wrote %d stdout bytes: %q", stdout.Len(), stdout.String())
-			}
-			if !strings.Contains(stderr.String(), "allowsessionsinstateless") {
-				t.Fatalf("missing diagnostic: %s", stderr.String())
-			}
-		})
 	}
 }
 

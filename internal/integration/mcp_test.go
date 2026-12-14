@@ -18,6 +18,95 @@ import (
 	"github.com/CaliLuke/go-argo-mcp/internal/service"
 )
 
+func TestArgoFailureDiagnosticsThroughSDK(t *testing.T) {
+	const secret = "private-upstream-detail"
+	for _, tc := range []struct {
+		name   string
+		status int
+		reason string
+		code   string
+		hint   string
+	}{
+		{"unauthorized", http.StatusUnauthorized, "http_error", "argo.access.denied", "credentials"},
+		{"forbidden", http.StatusForbidden, "http_error", "argo.access.denied", "RBAC"},
+		{"not_found", http.StatusNotFound, "http_error", "argo.resource.not_found", "Check the requested resource"},
+		{"unavailable", http.StatusServiceUnavailable, "http_error", "argo.api.retry", "HTTP 503"},
+		{"invalid_response", http.StatusOK, "invalid_response", "argo.api.retry", "invalid response"},
+		{"timeout", 0, "timeout", "argo.api.retry", "timed out"},
+		{"transport_error", 0, "transport_error", "argo.api.retry", "TLS configuration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch tc.reason {
+				case "timeout":
+					<-r.Context().Done()
+				case "transport_error":
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+				case "invalid_response":
+					if r.URL.Path == "/"+secret+"/api/v1/version" {
+						_, _ = fmt.Fprintf(w, `{"other":%q}`, secret)
+						return
+					}
+					_, _ = fmt.Fprint(w, secret)
+				default:
+					http.Error(w, secret, tc.status)
+				}
+			}))
+			t.Cleanup(argo.Close)
+			clientConfig := argoapi.Config{BaseURL: argo.URL + "/" + secret, Token: secret}
+			if tc.reason == "timeout" {
+				clientConfig.RequestTimeout = 100 * time.Millisecond
+			}
+			svc := service.NewArgoService(service.ArgoServiceConfig{
+				Client: argoapi.New(clientConfig),
+			})
+			server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{
+				Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			httpServer := httptest.NewServer(server.Handler)
+			t.Cleanup(httpServer.Close)
+			session := connectHTTP(t, httpServer.URL)
+			t.Cleanup(func() { _ = session.Close() })
+
+			probe := callTool(t, session, "get_server_context", nil)
+			if probe.IsError {
+				t.Fatalf("version probe failed: %s", textResult(probe))
+			}
+			probeResult := structuredMap(t, probe)
+			if probeResult["argo_status"] != "unavailable" || probeResult["argo_status_reason"] != tc.reason || probeResult["argo_version"] != nil {
+				t.Fatalf("unexpected version probe result: %#v", probeResult)
+			}
+			status, hasStatus := probeResult["argo_http_status"]
+			if hasStatus != (tc.status != 0) || (hasStatus && status != float64(tc.status)) {
+				t.Fatalf("unexpected upstream HTTP status: %#v", probeResult)
+			}
+			read := callTool(t, session, "list_workflows", nil)
+			if !read.IsError || !strings.Contains(textResult(read), tc.code) || !strings.Contains(textResult(read), tc.hint) {
+				t.Fatalf("unexpected workflow read result: %s", textResult(read))
+			}
+			for _, result := range []*mcp.CallToolResult{probe, read} {
+				encoded, err := json.Marshal(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, sensitive := range []string{argo.URL, secret, "EOF", "Client.Timeout"} {
+					if strings.Contains(string(encoded), sensitive) {
+						t.Fatalf("MCP result exposed upstream details: %s", encoded)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestNewReadAndLintToolsReportMissingArgoConfigurationThroughSDK(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -652,9 +654,9 @@ func (t argoTarget) notFoundHint() string {
 }
 
 func mapArgoError(err error, target argoTarget) error {
-	var httpErr *argoapi.HTTPError
-	if errors.As(err, &httpErr) {
-		switch httpErr.StatusCode {
+	reason, status := classifyArgoFailure(err)
+	if reason == "http_error" {
+		switch status {
 		case http.StatusNotFound:
 			return loom.WithErrorRemedy(genargo.MakeArgoNotFound(err), &loom.ErrorRemedy{
 				Code:        "argo.resource.not_found",
@@ -668,7 +670,7 @@ func mapArgoError(err error, target argoTarget) error {
 				RetryHint:   "Check the Argo credentials and RBAC permissions used by this server before retrying.",
 			})
 		default:
-			if httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 {
+			if status >= 400 && status < 500 {
 				return loom.WithErrorRemedy(genargo.MakeArgoRequestRejected(err), &loom.ErrorRemedy{
 					Code:        "argo.request.rejected",
 					SafeMessage: fmt.Sprintf("Argo rejected the request to %s %s.", target.action, target.describe()),
@@ -680,8 +682,49 @@ func mapArgoError(err error, target argoTarget) error {
 	return loom.WithErrorRemedy(genargo.MakeArgoAPIError(err), &loom.ErrorRemedy{
 		Code:        "argo.api.retry",
 		SafeMessage: fmt.Sprintf("Argo failed while trying to %s %s.", target.action, target.describe()),
-		RetryHint:   "Verify Argo connectivity and credentials, then retry the same request.",
+		RetryHint:   argoFailureHint(reason, status),
 	})
+}
+
+func classifyArgoFailure(err error) (reason string, status int) {
+	var httpErr *argoapi.HTTPError
+	if errors.As(err, &httpErr) {
+		return "http_error", httpErr.StatusCode
+	}
+	var responseErr *argoapi.ResponseError
+	if errors.As(err, &responseErr) {
+		status = responseErr.StatusCode
+	}
+	var networkErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
+		return "timeout", status
+	}
+	var transportErr *url.Error
+	if networkErr != nil || errors.As(err, &transportErr) {
+		return "transport_error", status
+	}
+	if responseErr != nil {
+		return "invalid_response", status
+	}
+	return "unknown", status
+}
+
+func argoFailureHint(reason string, status int) string {
+	switch reason {
+	case "http_error":
+		if status >= 500 {
+			return fmt.Sprintf("Argo returned HTTP %d. Check the Argo API and proxy health before retrying.", status)
+		}
+		return fmt.Sprintf("Argo returned HTTP %d. Check the API route and reverse proxy configuration before retrying.", status)
+	case "timeout":
+		return "The Argo request timed out. Check the Argo API response time and network path before retrying."
+	case "transport_error":
+		return "The server could not reach the Argo API. Check network connectivity and TLS configuration before retrying."
+	case "invalid_response":
+		return fmt.Sprintf("Argo returned HTTP %d with an invalid response. Check the configured API route and proxy response before retrying.", status)
+	default:
+		return "Verify Argo connectivity and credentials, then retry the same request."
+	}
 }
 
 func mapNewArgoError(err error, target argoTarget) error {

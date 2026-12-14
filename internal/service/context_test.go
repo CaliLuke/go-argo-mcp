@@ -24,6 +24,9 @@ func TestGetServerContextReturnsSanitizedIdentityAndPolicy(t *testing.T) {
 	if result.McpVersion != version.MCPVersion || result.ArgoVersion == nil || *result.ArgoVersion != "v3.7.3" || result.ArgoStatus != "available" {
 		t.Fatalf("unexpected context: %#v", result)
 	}
+	if result.ArgoStatusReason != nil || result.ArgoHTTPStatus != nil {
+		t.Fatalf("successful probe included failure diagnostics: %#v", result)
+	}
 }
 
 func TestGetServerContextTreatsMissingVersionAsUnavailable(t *testing.T) {

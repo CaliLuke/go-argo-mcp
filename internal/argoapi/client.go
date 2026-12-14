@@ -118,6 +118,14 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("argo returned status %d for %s", e.StatusCode, e.Endpoint)
 }
 
+type ResponseError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *ResponseError) Error() string { return e.Err.Error() }
+func (e *ResponseError) Unwrap() error { return e.Err }
+
 func New(config Config) *Client {
 	timeout := config.RequestTimeout
 	if timeout <= 0 {
@@ -501,7 +509,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, query map[
 		destination = &discarded
 	}
 	if err := json.NewDecoder(resp.Body).Decode(destination); err != nil {
-		return fmt.Errorf("decode json from %s: %w", endpoint, err)
+		return &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("decode json from %s: %w", endpoint, err)}
 	}
 	return nil
 }

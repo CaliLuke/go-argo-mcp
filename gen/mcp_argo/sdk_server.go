@@ -69,7 +69,7 @@ func NewSDKServer(service argo.Service, opts *SDKServerOptions) (*SDKServer, err
 		CompatibilityVersion: 3,
 		Implementation: mcpsdk.Implementation{
 			Name:    "go-argo-mcp",
-			Version: "0.3.2",
+			Version: "0.3.3",
 		},
 		Options: bridgeOptions,
 		Prompts: func() ([]sdkbridge.PromptBinding, error) {
@@ -459,9 +459,9 @@ func sdkToolBindings(adapter *MCPAdapter) ([]sdkbridge.ToolBinding, error) {
 		Tool: &mcpsdk.Tool{
 			Annotations:  annotationsGetServerContext,
 			Description:  "Get sanitized server and backend context",
-			InputSchema:  sdkToolInputSchema(""),
+			InputSchema:  sdkToolInputSchema("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
 			Name:         "get_server_context",
-			OutputSchema: sdkToolInputSchema("{\"type\":\"object\",\"required\":[\"build_version\",\"mcp_version\",\"transport\",\"default_namespace\",\"allowed_namespaces\",\"denied_namespaces\",\"allow_mutations\",\"allow_destructive\",\"require_confirmation\",\"argo_configured\",\"kubernetes_configured\",\"argo_status\",\"note\"],\"properties\":{\"allow_destructive\":{\"type\":\"boolean\",\"description\":\"Whether destructive mutations are enabled\"},\"allow_mutations\":{\"type\":\"boolean\",\"description\":\"Whether mutations are enabled\"},\"allowed_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace allow list\",\"items\":{\"type\":\"string\"}},\"argo_configured\":{\"type\":\"boolean\",\"description\":\"Whether Argo is configured\"},\"argo_status\":{\"type\":\"string\",\"description\":\"Argo context status\",\"enum\":[\"unconfigured\",\"available\",\"unavailable\"]},\"argo_version\":{\"type\":\"string\",\"description\":\"Upstream Argo version\"},\"build_version\":{\"type\":\"string\",\"description\":\"CLI build version\"},\"default_namespace\":{\"type\":\"string\",\"description\":\"Configured default namespace\"},\"denied_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace deny list\",\"items\":{\"type\":\"string\"}},\"kubernetes_configured\":{\"type\":\"boolean\",\"description\":\"Whether Kubernetes diagnostics are configured\"},\"mcp_version\":{\"type\":\"string\",\"description\":\"Declared MCP protocol version\"},\"note\":{\"type\":\"string\",\"description\":\"Namespace policy and upstream-status context\"},\"require_confirmation\":{\"type\":\"boolean\",\"description\":\"Whether destructive confirmation is required\"},\"transport\":{\"type\":\"string\",\"description\":\"Active MCP transport\"}},\"additionalProperties\":false}"),
+			OutputSchema: sdkToolInputSchema("{\"type\":\"object\",\"required\":[\"build_version\",\"mcp_version\",\"transport\",\"default_namespace\",\"allowed_namespaces\",\"denied_namespaces\",\"allow_mutations\",\"allow_destructive\",\"require_confirmation\",\"argo_configured\",\"kubernetes_configured\",\"argo_status\",\"note\"],\"properties\":{\"allow_destructive\":{\"type\":\"boolean\",\"description\":\"Whether destructive mutations are enabled\"},\"allow_mutations\":{\"type\":\"boolean\",\"description\":\"Whether mutations are enabled\"},\"allowed_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace allow list\",\"items\":{\"type\":\"string\"}},\"argo_configured\":{\"type\":\"boolean\",\"description\":\"Whether Argo is configured\"},\"argo_http_status\":{\"type\":\"integer\",\"description\":\"Upstream HTTP status when a failed version probe received a response\",\"minimum\":-9223372036854775808,\"maximum\":9223372036854775807},\"argo_status\":{\"type\":\"string\",\"description\":\"Argo context status\",\"enum\":[\"unconfigured\",\"available\",\"unavailable\"]},\"argo_status_reason\":{\"type\":\"string\",\"description\":\"Sanitized reason when the Argo version probe fails\",\"enum\":[\"http_error\",\"transport_error\",\"timeout\",\"invalid_response\",\"unknown\"]},\"argo_version\":{\"type\":\"string\",\"description\":\"Upstream Argo version\"},\"build_version\":{\"type\":\"string\",\"description\":\"CLI build version\"},\"default_namespace\":{\"type\":\"string\",\"description\":\"Configured default namespace\"},\"denied_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace deny list\",\"items\":{\"type\":\"string\"}},\"kubernetes_configured\":{\"type\":\"boolean\",\"description\":\"Whether Kubernetes diagnostics are configured\"},\"mcp_version\":{\"type\":\"string\",\"description\":\"Declared MCP protocol version\"},\"note\":{\"type\":\"string\",\"description\":\"Namespace policy and upstream-status context\"},\"require_confirmation\":{\"type\":\"boolean\",\"description\":\"Whether destructive confirmation is required\"},\"transport\":{\"type\":\"string\",\"description\":\"Active MCP transport\"}},\"additionalProperties\":false}"),
 			Title:        "Get Server Context",
 		},
 	})
@@ -639,8 +639,10 @@ func (a *MCPAdapter) sdkHandlerContext() sdkbridge.HandlerContext {
 		Sessions:        a.sessions,
 	}
 }
-func (a *MCPAdapter) sdkToolHandler() mcpsdk.ToolHandler {
-	return sdkbridge.ToolHandler(a.sdkHandlerContext(), func(ctx context.Context, request sdkbridge.ToolRequest) (*mcpsdk.CallToolResult, error) {
+
+// sdkToolCall runs generated tool dispatch for synchronous calls and MCP task attempts.
+func (a *MCPAdapter) sdkToolCall() sdkbridge.ToolCall {
+	return func(ctx context.Context, request sdkbridge.ToolRequest) (*mcpsdk.CallToolResult, error) {
 		payload := &ToolsCallPayload{
 			Arguments: mcpJSONFromRaw(request.Arguments),
 			Name:      request.Name,
@@ -651,7 +653,10 @@ func (a *MCPAdapter) sdkToolHandler() mcpsdk.ToolHandler {
 			return nil, err
 		}
 		return sdkCallToolResult(result)
-	})
+	}
+}
+func (a *MCPAdapter) sdkToolHandler() mcpsdk.ToolHandler {
+	return sdkbridge.ToolHandler(a.sdkHandlerContext(), a.sdkToolCall())
 }
 func sdkCallToolResult(result *ToolsCallResult) (*mcpsdk.CallToolResult, error) {
 	if result == nil {

@@ -818,6 +818,10 @@ type ServerContextResult struct {
 	KubernetesConfigured bool `json:"kubernetes_configured"`
 	// Argo context status
 	ArgoStatus string `json:"argo_status"`
+	// Sanitized reason when the Argo version probe fails
+	ArgoStatusReason *string `json:"argo_status_reason,omitzero"`
+	// Upstream HTTP status when a failed version probe received a response
+	ArgoHTTPStatus *int `json:"argo_http_status,omitzero"`
 	// Upstream Argo version
 	ArgoVersion *string `json:"argo_version,omitzero"`
 	// Namespace policy and upstream-status context

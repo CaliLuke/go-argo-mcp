@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ type Config struct {
 	ServiceVersion string
 	Environment    string
 	OTLPEndpoint   string
+	OTLPProtocol   loomotel.OTLPProtocol
 	Insecure       bool
 	Headers        map[string]string
 	MetricMode     loomotel.HTTPMetricMode
@@ -38,23 +40,41 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if !cfg.Enabled {
 		return &Runtime{}, nil
 	}
+	traceCfg := loomotel.TraceConfig{
+		Enabled:     true,
+		Protocol:    cfg.OTLPProtocol,
+		Endpoint:    cfg.OTLPEndpoint,
+		Insecure:    cfg.Insecure,
+		Headers:     cfg.Headers,
+		SampleRatio: 1,
+	}
+	logCfg := loomotel.LogConfig{
+		Enabled:  true,
+		Protocol: cfg.OTLPProtocol,
+		Endpoint: cfg.OTLPEndpoint,
+		Insecure: cfg.Insecure,
+		Headers:  cfg.Headers,
+	}
+	if strings.Contains(cfg.OTLPEndpoint, "://") {
+		endpoint, err := url.Parse(cfg.OTLPEndpoint)
+		if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || strings.Contains(cfg.OTLPEndpoint, "#") {
+			return nil, fmt.Errorf("invalid OTEL_EXPORTER_OTLP_ENDPOINT")
+		}
+		traceCfg.Endpoint, logCfg.Endpoint = "", ""
+		traceCfg.Insecure, logCfg.Insecure = false, false
+		if cfg.OTLPProtocol == loomotel.OTLPProtocolGRPC {
+			traceCfg.EndpointURL, logCfg.EndpointURL = endpoint.String(), endpoint.String()
+		} else {
+			traceCfg.EndpointURL = endpoint.JoinPath("v1", "traces").String()
+			logCfg.EndpointURL = endpoint.JoinPath("v1", "logs").String()
+		}
+	}
 	rt, err := loomotel.New(ctx, loomotel.Config{
 		ServiceName:    cfg.ServiceName,
 		ServiceVersion: cfg.ServiceVersion,
 		Environment:    cfg.Environment,
-		Traces: loomotel.TraceConfig{
-			Enabled:     true,
-			Endpoint:    cfg.OTLPEndpoint,
-			Insecure:    cfg.Insecure,
-			Headers:     cfg.Headers,
-			SampleRatio: 1,
-		},
-		Logs: loomotel.LogConfig{
-			Enabled:  true,
-			Endpoint: cfg.OTLPEndpoint,
-			Insecure: cfg.Insecure,
-			Headers:  cfg.Headers,
-		},
+		Traces:         traceCfg,
+		Logs:           logCfg,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("start otel runtime: %w", err)
@@ -144,6 +164,7 @@ func ConfigFromEnv(serviceName, serviceVersion string) Config {
 		ServiceVersion: serviceVersion,
 		Environment:    envOrDefault("OTEL_ENVIRONMENT", envOrDefault("ENVIRONMENT", "")),
 		OTLPEndpoint:   endpoint,
+		OTLPProtocol:   loomotel.OTLPProtocol(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL"))),
 		Insecure:       envBool("OTEL_EXPORTER_OTLP_INSECURE", false),
 		Headers:        HeadersFromEnv(os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")),
 		MetricMode:     httpMetricModeFromEnv("OTEL_HTTP_METRIC_MODE", loomotel.HTTPMetricModeNone),

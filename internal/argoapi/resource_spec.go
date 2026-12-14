@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"unicode/utf8"
 )
 
 const maxResourceSpecBody = 8 << 20
@@ -37,7 +39,7 @@ func (c *Client) GetResourceSpec(ctx context.Context, kind, namespace, name stri
 		} `json:"metadata"`
 		Spec json.RawMessage `json:"spec"`
 	}
-	if err := c.doBoundedJSON(ctx, endpoint, maxResourceSpecBody, &response); err != nil {
+	if _, err := c.doBoundedJSON(ctx, endpoint, maxResourceSpecBody, &response); err != nil {
 		return nil, err
 	}
 	if response.Metadata.Name != name || kind != "cluster_workflow_template" && response.Metadata.Namespace != namespace || kind == "cluster_workflow_template" && response.Metadata.Namespace != "" {
@@ -53,34 +55,41 @@ func (c *Client) GetVersion(ctx context.Context) (string, error) {
 	var response struct {
 		Version string `json:"version"`
 	}
-	if err := c.doBoundedJSON(ctx, c.baseURL+"/api/v1/version", 1<<20, &response); err != nil {
+	status, err := c.doBoundedJSON(ctx, c.baseURL+"/api/v1/version", 1<<20, &response)
+	if err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(response.Version) == "" || len(response.Version) > 256 {
+		return "", &ResponseError{StatusCode: status, Err: fmt.Errorf("missing or invalid Argo version")}
 	}
 	return response.Version, nil
 }
 
-func (c *Client) doBoundedJSON(ctx context.Context, endpoint string, maxBytes int64, destination any) error {
+func (c *Client) doBoundedJSON(ctx context.Context, endpoint string, maxBytes int64, destination any) (int, error) {
 	req, err := c.newRequest(ctx, http.MethodGet, endpoint, nil, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("request %s: %w", endpoint, err)
+		return 0, fmt.Errorf("request %s: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint}
+		return resp.StatusCode, &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return fmt.Errorf("read body from %s: %w", endpoint, err)
+		return resp.StatusCode, &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("read body from %s: %w", endpoint, err)}
 	}
 	if int64(len(data)) > maxBytes {
-		return fmt.Errorf("response from %s exceeds %d bytes", endpoint, maxBytes)
+		return resp.StatusCode, &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("response from %s exceeds %d bytes", endpoint, maxBytes)}
+	}
+	if !utf8.Valid(data) {
+		return resp.StatusCode, &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("response from %s is not valid UTF-8", endpoint)}
 	}
 	if err := json.Unmarshal(data, destination); err != nil {
-		return fmt.Errorf("decode response from %s: %w", endpoint, err)
+		return resp.StatusCode, &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("decode response from %s: %w", endpoint, err)}
 	}
-	return nil
+	return resp.StatusCode, nil
 }

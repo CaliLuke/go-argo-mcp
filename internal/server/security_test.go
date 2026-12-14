@@ -23,6 +23,7 @@ import (
 
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 	mcpargo "github.com/CaliLuke/go-argo-mcp/gen/mcp_argo"
+	"github.com/CaliLuke/go-argo-mcp/internal/observability"
 )
 
 type capturedLogExporter struct {
@@ -45,7 +46,7 @@ type exportingTelemetry struct{}
 
 func (*exportingTelemetry) IsEnabled() bool { return true }
 func (*exportingTelemetry) HTTPMiddleware(name string, mode loomotel.HTTPMetricMode) func(http.Handler) http.Handler {
-	return loomotel.HTTPMiddleware(loomotel.HTTPConfig{ServiceName: name, MetricMode: mode})
+	return (&observability.Runtime{Enabled: true}).HTTPMiddleware(name, mode)
 }
 func (*exportingTelemetry) WrapHTTPClient(client *http.Client, _ string, _ loomotel.HTTPMetricMode) *http.Client {
 	return client

@@ -165,8 +165,9 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 	serverOptions := &mcpargo.SDKServerOptions{Adapter: adapterOptions}
 	if cfg.Transport != TransportStdio {
 		serverOptions.StreamableHTTP = &sdkbridge.StreamableHTTPOptions{
-			Stateless:                  cfg.Transport == TransportHTTPStateless,
-			DisableLocalhostProtection: true,
+			Stateless:                    cfg.Transport == TransportHTTPStateless,
+			DisableLocalhostProtection:   true,
+			PropagateRequestCancellation: true,
 		}
 		serverOptions.OriginProtection = &sdkbridge.OriginProtection{TrustedOrigins: security.origins}
 	}
@@ -254,12 +255,9 @@ func runHTTP(ctx context.Context, cfg Config, app *Application, deps dependencie
 		attribute.Bool("otel.enabled", app.telemetry.IsEnabled()),
 	)
 
+	var serveResult error
 	select {
-	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return fmt.Errorf("serve: %w", err)
+	case serveResult = <-serveErr:
 	case <-ctx.Done():
 		app.telemetry.Emit(context.Background(), "go-argo-mcp.lifecycle", "server stopping")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(cfg))
@@ -267,9 +265,12 @@ func runHTTP(ctx context.Context, cfg Config, app *Application, deps dependencie
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			_ = httpServer.Close()
 		}
-		<-serveErr
+		serveResult = <-serveErr
+	}
+	if errors.Is(serveResult, http.ErrServerClosed) {
 		return nil
 	}
+	return fmt.Errorf("serve: %w", serveResult)
 }
 
 func shutdownTimeout(cfg Config) time.Duration {

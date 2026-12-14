@@ -651,7 +651,7 @@ func (a *MCPAdapter) generatedToolCatalog() []*ToolInfo {
 		Description:  stringPtr("Get sanitized server and backend context"),
 		InputSchema:  jsontext.Value([]byte("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")),
 		Name:         "get_server_context",
-		OutputSchema: jsontext.Value([]byte("{\"type\":\"object\",\"required\":[\"build_version\",\"mcp_version\",\"transport\",\"default_namespace\",\"allowed_namespaces\",\"denied_namespaces\",\"allow_mutations\",\"allow_destructive\",\"require_confirmation\",\"argo_configured\",\"kubernetes_configured\",\"argo_status\",\"note\"],\"properties\":{\"allow_destructive\":{\"type\":\"boolean\",\"description\":\"Whether destructive mutations are enabled\"},\"allow_mutations\":{\"type\":\"boolean\",\"description\":\"Whether mutations are enabled\"},\"allowed_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace allow list\",\"items\":{\"type\":\"string\"}},\"argo_configured\":{\"type\":\"boolean\",\"description\":\"Whether Argo is configured\"},\"argo_status\":{\"type\":\"string\",\"description\":\"Argo context status\",\"enum\":[\"unconfigured\",\"available\",\"unavailable\"]},\"argo_version\":{\"type\":\"string\",\"description\":\"Upstream Argo version\"},\"build_version\":{\"type\":\"string\",\"description\":\"CLI build version\"},\"default_namespace\":{\"type\":\"string\",\"description\":\"Configured default namespace\"},\"denied_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace deny list\",\"items\":{\"type\":\"string\"}},\"kubernetes_configured\":{\"type\":\"boolean\",\"description\":\"Whether Kubernetes diagnostics are configured\"},\"mcp_version\":{\"type\":\"string\",\"description\":\"Declared MCP protocol version\"},\"note\":{\"type\":\"string\",\"description\":\"Namespace policy and upstream-status context\"},\"require_confirmation\":{\"type\":\"boolean\",\"description\":\"Whether destructive confirmation is required\"},\"transport\":{\"type\":\"string\",\"description\":\"Active MCP transport\"}},\"additionalProperties\":false}")),
+		OutputSchema: jsontext.Value([]byte("{\"type\":\"object\",\"required\":[\"build_version\",\"mcp_version\",\"transport\",\"default_namespace\",\"allowed_namespaces\",\"denied_namespaces\",\"allow_mutations\",\"allow_destructive\",\"require_confirmation\",\"argo_configured\",\"kubernetes_configured\",\"argo_status\",\"note\"],\"properties\":{\"allow_destructive\":{\"type\":\"boolean\",\"description\":\"Whether destructive mutations are enabled\"},\"allow_mutations\":{\"type\":\"boolean\",\"description\":\"Whether mutations are enabled\"},\"allowed_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace allow list\",\"items\":{\"type\":\"string\"}},\"argo_configured\":{\"type\":\"boolean\",\"description\":\"Whether Argo is configured\"},\"argo_http_status\":{\"type\":\"integer\",\"description\":\"Upstream HTTP status when a failed version probe received a response\",\"minimum\":-9223372036854775808,\"maximum\":9223372036854775807},\"argo_status\":{\"type\":\"string\",\"description\":\"Argo context status\",\"enum\":[\"unconfigured\",\"available\",\"unavailable\"]},\"argo_status_reason\":{\"type\":\"string\",\"description\":\"Sanitized reason when the Argo version probe fails\",\"enum\":[\"http_error\",\"transport_error\",\"timeout\",\"invalid_response\",\"unknown\"]},\"argo_version\":{\"type\":\"string\",\"description\":\"Upstream Argo version\"},\"build_version\":{\"type\":\"string\",\"description\":\"CLI build version\"},\"default_namespace\":{\"type\":\"string\",\"description\":\"Configured default namespace\"},\"denied_namespaces\":{\"type\":\"array\",\"description\":\"Configured namespace deny list\",\"items\":{\"type\":\"string\"}},\"kubernetes_configured\":{\"type\":\"boolean\",\"description\":\"Whether Kubernetes diagnostics are configured\"},\"mcp_version\":{\"type\":\"string\",\"description\":\"Declared MCP protocol version\"},\"note\":{\"type\":\"string\",\"description\":\"Namespace policy and upstream-status context\"},\"require_confirmation\":{\"type\":\"boolean\",\"description\":\"Whether destructive confirmation is required\"},\"transport\":{\"type\":\"string\",\"description\":\"Active MCP transport\"}},\"additionalProperties\":false}")),
 		Title:        stringPtr("Get Server Context"),
 	}, &ToolInfo{
 		Annotations:  jsontext.Value([]byte("{\"destructiveHint\":false,\"readOnlyHint\":true}")),
@@ -804,6 +804,11 @@ func (a *MCPAdapter) isAlwaysVisibleToolName(name string) bool {
 		}
 	}
 	return false
+}
+
+// isHiddenDirectToolName reports a direct tools/call to a designed tool that progressive discovery hides; dispatch rejects it as unknown.
+func (a *MCPAdapter) isHiddenDirectToolName(name string) bool {
+	return a.toolSearchEnabled() && isGeneratedToolName(name) && !a.isAlwaysVisibleToolName(name)
 }
 func validateToolSearchOptions(opts *MCPAdapterOptions) {
 	if opts == nil || opts.ToolSearch == nil {
@@ -1472,24 +1477,33 @@ func (a *MCPAdapter) handleSearchTools(ctx context.Context, p *ToolsCallPayload,
 		StructuredContent: mcpJSONFromRaw(structured),
 	})
 }
+
+// callToolProxyTarget decodes and validates call_tool arguments. Dispatch and the MCP task mode resolver share it, so both resolve the same target tool.
+func (a *MCPAdapter) callToolProxyTarget(rawArguments jsontext.Value) (toolCallProxyPayload, error) {
+	var payload toolCallProxyPayload
+	if err := decodeMCPPayloadStrict(rawArguments, &payload); err != nil {
+		return payload, mcpruntime.NewToolInputError(err, "invalid_params", "Provide {\"name\":\"tool_name\",\"arguments\":{...}} to call a discovered tool.")
+	}
+	payload.Name = strings.TrimSpace(payload.Name)
+	if payload.Name == "" {
+		return payload, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "Missing required field: name"), "invalid_params", "Provide {\"name\":\"tool_name\",\"arguments\":{...}} to call a discovered tool.")
+	}
+	if a.isToolSearchName(payload.Name) || a.isToolCallProxyName(payload.Name) {
+		return payload, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "call_tool cannot call synthetic tool %q", payload.Name), "invalid_params", "Call one of the real tools returned by search_tools.")
+	}
+	if !isGeneratedToolName(payload.Name) {
+		return payload, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "unknown target tool %q", payload.Name), "invalid_params", "Call one of the real tools returned by search_tools.")
+	}
+	return payload, nil
+}
 func (a *MCPAdapter) handleCallToolProxy(ctx context.Context, p *ToolsCallPayload, stream toolCallStream) (bool, error) {
 	rawArguments, err := mcpJSONRaw(p.Arguments)
 	if err != nil {
 		return false, err
 	}
-	var payload toolCallProxyPayload
-	if err := decodeMCPPayloadStrict(rawArguments, &payload); err != nil {
-		return true, a.sendToolError(ctx, stream, p.Name, mcpruntime.NewToolInputError(err, "invalid_params", "Provide {\"name\":\"tool_name\",\"arguments\":{...}} to call a discovered tool."))
-	}
-	payload.Name = strings.TrimSpace(payload.Name)
-	if payload.Name == "" {
-		return true, a.sendToolError(ctx, stream, p.Name, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "Missing required field: name"), "invalid_params", "Provide {\"name\":\"tool_name\",\"arguments\":{...}} to call a discovered tool."))
-	}
-	if a.isToolSearchName(payload.Name) || a.isToolCallProxyName(payload.Name) {
-		return true, a.sendToolError(ctx, stream, p.Name, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "call_tool cannot call synthetic tool %q", payload.Name), "invalid_params", "Call one of the real tools returned by search_tools."))
-	}
-	if !isGeneratedToolName(payload.Name) {
-		return true, a.sendToolError(ctx, stream, p.Name, mcpruntime.NewToolInputError(loom.PermanentError("invalid_params", "unknown target tool %q", payload.Name), "invalid_params", "Call one of the real tools returned by search_tools."))
+	payload, err := a.callToolProxyTarget(rawArguments)
+	if err != nil {
+		return true, a.sendToolError(ctx, stream, p.Name, err)
 	}
 	arguments := payload.Arguments
 	if len(bytes.TrimSpace(arguments)) == 0 {
@@ -2006,7 +2020,7 @@ func (a *MCPAdapter) toolsCallHandler(ctx context.Context, p *ToolsCallPayload, 
 	if a.isToolCallProxyName(name) {
 		return a.handleCallToolProxy(ctx, p, stream)
 	}
-	if a.toolSearchEnabled() && isGeneratedToolName(name) && !a.isAlwaysVisibleToolName(name) {
+	if a.isHiddenDirectToolName(name) {
 		return false, loom.PermanentError("invalid_params", "Unknown tool: %s", name)
 	}
 	return a.executeRealTool(ctx, p, stream)
@@ -2594,6 +2608,9 @@ func (a *MCPAdapter) executeRealTool(ctx context.Context, p *ToolsCallPayload, s
 		})
 		return false, stream.SendAndClose(ctx, final)
 	case "get_server_context":
+		if err := sdkbridge.ValidateToolArguments(arguments, "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"); err != nil {
+			return true, a.sendToolError(ctx, stream, p.Name, mcpruntime.NewToolInputError(err, "invalid_params", "Provide an empty JSON object. Example: {}"))
+		}
 		if err := agentruntime.RecordToolPayload(ctx, nil); err != nil {
 			return false, err
 		}

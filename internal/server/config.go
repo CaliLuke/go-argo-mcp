@@ -120,9 +120,6 @@ func ConfigFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			}
 		}
 	}
-	if mode == TransportHTTPStateless && debugFlagEnabled(envValue(lookup, "MCPGODEBUG"), "allowsessionsinstateless") {
-		return Config{}, fmt.Errorf("MCPGODEBUG allowsessionsinstateless=1 is incompatible with ARGO_MCP_TRANSPORT=http-stateless")
-	}
 	if mode == TransportStdio && cfg.AuditEnabled && isStdoutPath(cfg.AuditFile) {
 		return Config{}, fmt.Errorf("MCP_AUDIT_FILE %q resolves to stdout and would corrupt stdio MCP frames", cfg.AuditFile)
 	}
@@ -174,19 +171,6 @@ func envCSV(lookup func(string) (string, bool), key string) []string {
 		}
 	}
 	return values
-}
-
-func debugFlagEnabled(raw, name string) bool {
-	value := ""
-	found := false
-	for _, item := range strings.Split(raw, ",") {
-		key, itemValue, ok := strings.Cut(item, "=")
-		if ok && strings.TrimSpace(key) == name {
-			value = strings.TrimSpace(itemValue)
-			found = true
-		}
-	}
-	return found && value == "1"
 }
 
 func isStdoutPath(path string) bool {

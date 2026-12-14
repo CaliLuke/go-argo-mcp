@@ -110,11 +110,15 @@ type GetWorkflowLogsMCPInput struct {
 	MaxLines *int `json:"max_lines,omitzero"`
 	// Log source
 	Source *string `json:"source,omitzero"`
-	// Exact archived node ID
+	// Exact workflow node ID. Use source live to resolve a Pod node; auto and
+	// archive read retained logs
 	NodeID *string `json:"node_id,omitzero"`
 	// Archive UID
 	ArchiveUID *string `json:"archive_uid,omitzero"`
-	// Maximum collected bytes; defaults to 1 MiB
+	// With source live, request this many recent log lines per pod from Argo
+	// before collection and local search
+	TailLines *int `json:"tail_lines,omitzero"`
+	// Maximum collected bytes and rendered bytes; defaults to 1 MiB
 	MaxBytes *int `json:"max_bytes,omitzero"`
 }
 
@@ -243,6 +247,10 @@ type ListWorkflowsMCPInput struct {
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional workflow status filter
 	Status *string `json:"status,omitzero"`
+	// Optional Kubernetes label selector, combined with status
+	LabelSelector *string `json:"label_selector,omitzero"`
+	// Optional case-sensitive literal workflow name prefix
+	NamePrefix *string `json:"name_prefix,omitzero"`
 	// Maximum number of workflows to return; defaults to 50 when omitted
 	Limit *int `json:"limit,omitzero"`
 	// Opaque continuation token returned by a previous call; replay with the same
@@ -382,13 +390,15 @@ func decodeListWorkflowsPayload(raw jsontext.Value) (out *argo.ListWorkflowsPayl
 	if err = validateMCPPayloadEnum(fields, "status", true, "Running", "Succeeded", "Failed", "Pending", "Error"); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token returned by a previous call; replay with the same filters and limit\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum number of workflows to return; defaults to 50 when omitted\",\"default\":50,\"minimum\":1,\"maximum\":200},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE\"},\"status\":{\"type\":\"string\",\"description\":\"Optional workflow status filter\",\"enum\":[\"Running\",\"Succeeded\",\"Failed\",\"Pending\",\"Error\"]}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token returned by a previous call; replay with the same filters and limit\"},\"label_selector\":{\"type\":\"string\",\"description\":\"Optional Kubernetes label selector, combined with status\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum number of workflows to return; defaults to 50 when omitted\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name_prefix\":{\"type\":\"string\",\"description\":\"Optional case-sensitive literal workflow name prefix\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE\"},\"status\":{\"type\":\"string\",\"description\":\"Optional workflow status filter\",\"enum\":[\"Running\",\"Succeeded\",\"Failed\",\"Pending\",\"Error\"]}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ListWorkflowsPayload{
-		Namespace: in.Namespace,
-		Status:    in.Status,
-		Continue:  in.Continue,
+		Namespace:     in.Namespace,
+		Status:        in.Status,
+		LabelSelector: in.LabelSelector,
+		NamePrefix:    in.NamePrefix,
+		Continue:      in.Continue,
 	}
 	if in.Limit != nil {
 		out.Limit = *in.Limit
@@ -436,7 +446,7 @@ func decodeGetWorkflowLogsPayload(raw jsontext.Value) (out *argo.GetWorkflowLogs
 	if err = validateMCPPayloadEnum(fields, "source", false, "auto", "live", "archive"); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"workflow_name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID\"},\"container\":{\"type\":\"string\",\"description\":\"Container name; defaults to main\",\"default\":\"main\"},\"max_bytes\":{\"type\":\"integer\",\"description\":\"Maximum collected bytes; defaults to 1 MiB\",\"default\":1048576,\"minimum\":1024,\"maximum\":4194304},\"max_lines\":{\"type\":\"integer\",\"description\":\"Maximum lines to return; zero returns all lines\",\"default\":200,\"minimum\":0,\"maximum\":9223372036854775807},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Exact archived node ID\"},\"pod_name\":{\"type\":\"string\",\"description\":\"Optional exact pod name; omit to collect logs across workflow pods\"},\"search\":{\"type\":\"string\",\"description\":\"Optional case-insensitive search across log text and pod names\"},\"source\":{\"type\":\"string\",\"description\":\"Log source\",\"enum\":[\"auto\",\"live\",\"archive\"],\"default\":\"auto\"},\"workflow_name\":{\"type\":\"string\",\"description\":\"Exact workflow name; use list_workflows to discover names\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"workflow_name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID\"},\"container\":{\"type\":\"string\",\"description\":\"Container name; defaults to main\",\"default\":\"main\"},\"max_bytes\":{\"type\":\"integer\",\"description\":\"Maximum collected bytes and rendered bytes; defaults to 1 MiB\",\"default\":1048576,\"minimum\":1024,\"maximum\":4194304},\"max_lines\":{\"type\":\"integer\",\"description\":\"Maximum lines to return; zero returns all lines\",\"default\":200,\"minimum\":0,\"maximum\":9223372036854775807},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Exact workflow node ID. Use source live to resolve a Pod node; auto and archive read retained logs\"},\"pod_name\":{\"type\":\"string\",\"description\":\"Optional exact pod name; omit to collect logs across workflow pods\"},\"search\":{\"type\":\"string\",\"description\":\"Optional case-insensitive search across log text and pod names\"},\"source\":{\"type\":\"string\",\"description\":\"Log source\",\"enum\":[\"auto\",\"live\",\"archive\"],\"default\":\"auto\"},\"tail_lines\":{\"type\":\"integer\",\"description\":\"With source live, request this many recent log lines per pod from Argo before collection and local search\",\"minimum\":1,\"maximum\":9223372036854775807},\"workflow_name\":{\"type\":\"string\",\"description\":\"Exact workflow name; use list_workflows to discover names\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetWorkflowLogsPayload{
@@ -446,6 +456,7 @@ func decodeGetWorkflowLogsPayload(raw jsontext.Value) (out *argo.GetWorkflowLogs
 		Search:       in.Search,
 		NodeID:       in.NodeID,
 		ArchiveUID:   in.ArchiveUID,
+		TailLines:    in.TailLines,
 	}
 	if in.Container != nil {
 		out.Container = *in.Container

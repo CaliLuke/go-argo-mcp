@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	loom "github.com/CaliLuke/loom/pkg"
+
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 	"github.com/CaliLuke/go-argo-mcp/internal/argoapi"
 )
@@ -33,64 +35,81 @@ func (s *ArgoService) GetWorkflowLogs(ctx context.Context, p *genargo.GetWorkflo
 		maxBytes = defaultLogMaxBytes
 	}
 	if name == "" {
-		return nil, invalidInput("workflow_name is required")
+		return nil, invalidLogInput("workflow_name is required.")
 	}
 	if source != "auto" && source != "live" && source != "archive" {
-		return nil, invalidInput("source must be auto, live or archive")
+		return nil, invalidLogInput("source must be auto, live, or archive.")
 	}
 	if maxBytes < 1024 || maxBytes > maximumLogMaxBytes {
-		return nil, invalidInput("max_bytes must be between 1024 and 4194304")
+		return nil, invalidLogInput("max_bytes must be between 1024 and 4194304.")
 	}
 	if p.MaxLines < 0 {
-		return nil, invalidInput("max_lines cannot be negative")
+		return nil, invalidLogInput("max_lines cannot be negative.")
 	}
 	if podName != "" && nodeID != "" {
-		return nil, invalidInput("pod_name and node_id cannot be combined")
+		return nil, invalidLogInput("pod_name and node_id cannot be combined.")
 	}
-	if source == "live" && (archiveUID != "" || nodeID != "") {
-		return nil, invalidInput("source live cannot be combined with archive_uid or node_id")
+	if source == "live" && archiveUID != "" {
+		return nil, invalidLogInput("source live cannot be combined with archive_uid.")
 	}
-	if (source == "archive" || archiveUID != "" || nodeID != "") && podName != "" {
-		return nil, invalidInput("archive log reads cannot use pod_name; replace pod_name with node_id")
+	if (source == "archive" || archiveUID != "") && podName != "" {
+		return nil, invalidLogInput("archive log reads cannot use pod_name. Replace pod_name with node_id.")
 	}
-	for _, segment := range []string{namespace, name, container} {
-		if err := argoapi.ValidatePathSegment(segment); err != nil {
-			return nil, invalidInput(err.Error())
+	var tailLines int
+	if p.TailLines != nil {
+		if source != "live" || *p.TailLines < 1 {
+			return nil, invalidLogInput("tail_lines must be positive and requires source live.")
 		}
+		tailLines = *p.TailLines
 	}
-	if podName != "" {
-		if err := argoapi.ValidatePathSegment(podName); err != nil {
-			return nil, invalidInput(err.Error())
-		}
+	if !safeReadSegment(namespace) || !safeReadSegment(name) || !safeReadSegment(container) {
+		return nil, invalidLogInput("namespace, workflow_name, and container must be valid path segments.")
 	}
-	if nodeID != "" {
-		if err := argoapi.ValidatePathSegment(nodeID); err != nil {
-			return nil, invalidInput(err.Error())
-		}
+	if podName != "" && !argoapi.ValidPodName(podName) {
+		return nil, invalidLogInput("pod_name must be an exact Kubernetes pod name.")
+	}
+	if nodeID != "" && !safeReadSegment(nodeID) || archiveUID != "" && !safeReadSegment(archiveUID) {
+		return nil, invalidLogInput("node_id and archive_uid must be valid path segments.")
 	}
 	client, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
 
-	useArchive := source == "archive" || archiveUID != "" || nodeID != ""
+	useArchive := source == "archive" || archiveUID != "" || source == "auto" && nodeID != ""
 	fallbackNote := ""
 	if !useArchive {
-		entries, truncated, liveErr := client.GetWorkflowLogs(ctx, namespace, name, podName, container, maxBytes)
+		target := argoTarget{action: "get logs for", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"}
+		if nodeID != "" {
+			wf, lookupErr := client.GetWorkflowData(ctx, namespace, name)
+			if lookupErr != nil {
+				return nil, mapArgoError(lookupErr, target)
+			}
+			if wf.Detail.Summary.Name != name || wf.Detail.Summary.Namespace != namespace {
+				return nil, invalidLogInput("Argo returned a workflow outside the requested workflow_name and namespace. Verify the workflow identity before retrying.")
+			}
+			podName = wf.LivePodName(nodeID)
+			if podName == "" {
+				return nil, invalidLogInput("node_id did not resolve to a Pod node in this workflow. Select a Pod node from get_workflow_nodes or supply its exact pod_name.")
+			}
+		}
+		options := argoapi.WorkflowLogOptions{PodName: podName, Container: container, MaxBytes: maxBytes, TailLines: tailLines}
+		entries, truncated, liveErr := client.GetWorkflowLogs(ctx, namespace, name, options)
 		if liveErr == nil && (len(entries) > 0 || source == "live") {
-			return buildWorkflowLogsResult(namespace, name, container, podName, stringPtrValue(p.Search), p.MaxLines, maxBytes, entries, "live", truncated, liveLogNote(name, namespace, container, entries, truncated))
+			note := liveLogNote(name, namespace, container, entries, truncated, tailLines != 0)
+			return buildWorkflowLogsResult(namespace, name, container, podName, stringPtrValue(p.Search), p.MaxLines, maxBytes, entries, "live", truncated, note)
 		}
 		if liveErr != nil {
 			var httpErr *argoapi.HTTPError
 			if source == "live" || !errors.As(liveErr, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
-				return nil, mapArgoError(liveErr, argoTarget{action: "get logs for", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
+				return nil, mapArgoError(liveErr, target)
 			}
 			fallbackNote = "Live logs were not found; inspected retained log artifacts."
 		} else {
 			fallbackNote = "Live logs were empty; inspected retained log artifacts."
 		}
 		if podName != "" {
-			return nil, invalidInput("retained log fallback cannot preserve pod_name; replace pod_name with node_id")
+			return nil, invalidLogInput("Retained log fallback cannot preserve pod_name. Replace pod_name with node_id.")
 		}
 	}
 
@@ -100,6 +119,15 @@ func (s *ArgoService) GetWorkflowLogs(ctx context.Context, p *genargo.GetWorkflo
 	}
 	note := strings.TrimSpace(strings.Join([]string{fallbackNote, archiveNote}, " "))
 	return buildWorkflowLogsResult(namespace, name, container, "", stringPtrValue(p.Search), p.MaxLines, maxBytes, entries, "archive", truncated, note)
+}
+
+// Use only first-party messages that name fields without including raw inputs.
+func invalidLogInput(message string) error {
+	return loom.WithErrorRemedy(genargo.MakeInvalidInput(errors.New(message)), &loom.ErrorRemedy{
+		Code:        "argo.input.invalid",
+		SafeMessage: message,
+		RetryHint:   "Check the named inputs and retry.",
+	})
 }
 
 func (s *ArgoService) readArchiveLogs(ctx context.Context, client *argoapi.Client, namespace, name, archiveUID, nodeID, container string, maxBytes int) ([]argoapi.WorkflowLogEntry, bool, string, error) {
@@ -162,7 +190,11 @@ func (s *ArgoService) readArchiveLogs(ctx context.Context, client *argoapi.Clien
 		if pod == "" {
 			pod = node.ID
 		}
-		for _, line := range strings.Split(content.Text, "\n") {
+		text := content.Text
+		if content.HasMore {
+			text = text[:strings.LastIndexByte(text, '\n')+1]
+		}
+		for _, line := range strings.Split(text, "\n") {
 			if line != "" {
 				entries = append(entries, argoapi.WorkflowLogEntry{PodName: pod, Content: line})
 			}
@@ -185,20 +217,15 @@ func buildWorkflowLogsResult(namespace, name, container, podName, search string,
 	if maxLines > 0 && len(filtered) > maxLines {
 		filtered = filtered[len(filtered)-maxLines:]
 	}
-	rendered := renderLogs(filtered)
-	if len(rendered) > maxBytes {
-		end := maxBytes
-		for end > 0 && !utf8.ValidString(rendered[:end]) {
-			end--
-		}
-		rendered = rendered[:end]
+	rendered, returned := renderLogs(filtered, maxBytes)
+	if returned < len(filtered) {
 		truncated = true
-		note = strings.TrimSpace(note + " Rendered logs were capped at max_bytes on a UTF-8 boundary.")
+		note = strings.TrimSpace(note + " max_bytes omitted complete entries from the rendered logs.")
 	}
 	if !utf8.ValidString(rendered) {
 		return nil, fmt.Errorf("rendered logs are not valid UTF-8")
 	}
-	res := &genargo.WorkflowLogsResult{Namespace: namespace, Workflow: name, Container: container, TotalLines: total, MatchingLines: matching, ReturnedLines: len(filtered), Logs: rendered, Source: source, Truncated: truncated}
+	res := &genargo.WorkflowLogsResult{Namespace: namespace, Workflow: name, Container: container, TotalLines: total, MatchingLines: matching, ReturnedLines: returned, Logs: rendered, Source: source, Truncated: truncated}
 	if podName != "" {
 		res.Pod = &podName
 	}
@@ -211,7 +238,7 @@ func buildWorkflowLogsResult(namespace, name, container, podName, search string,
 	if search != "" && matching == 0 {
 		note = strings.TrimSpace(note + " " + fmt.Sprintf("No log entries matched %q among the %d entries returned by Argo.", search, total))
 	} else if matching > len(filtered) {
-		note = strings.TrimSpace(note + " " + fmt.Sprintf("Showing last %d of %d matching lines.", len(filtered), matching))
+		note = strings.TrimSpace(note + " " + fmt.Sprintf("max_lines selected the last %d of %d matching entries before the output byte cap.", len(filtered), matching))
 	}
 	if note != "" {
 		res.Note = &note
@@ -219,12 +246,41 @@ func buildWorkflowLogsResult(namespace, name, container, podName, search string,
 	return res, nil
 }
 
-func liveLogNote(name, namespace, container string, entries []argoapi.WorkflowLogEntry, truncated bool) string {
+func liveLogNote(name, namespace, container string, entries []argoapi.WorkflowLogEntry, truncated, tailed bool) string {
 	if truncated {
+		if tailed {
+			return "max_bytes limited collection to a prefix of the live tail window. Search and counts cover only the collected entries."
+		}
 		return "Live logs are a bounded prefix; counts and tail filtering apply only within collected content."
 	}
 	if len(entries) == 0 {
 		return fmt.Sprintf("Argo returned no log entries for Workflow %q in namespace %q and container %q. The pods may have produced no logs, may have been removed, or logs may no longer be retained.", name, namespace, container)
 	}
 	return ""
+}
+
+func renderLogs(entries []argoapi.WorkflowLogEntry, maxBytes int) (string, int) {
+	var rendered strings.Builder
+	for i, entry := range entries {
+		size := len(entry.Content)
+		if entry.PodName != "" {
+			size += len(entry.PodName) + len("[] ")
+		}
+		if i > 0 {
+			size++
+		}
+		if size > maxBytes-rendered.Len() {
+			return rendered.String(), i
+		}
+		if i > 0 {
+			rendered.WriteByte('\n')
+		}
+		if entry.PodName != "" {
+			rendered.WriteByte('[')
+			rendered.WriteString(entry.PodName)
+			rendered.WriteString("] ")
+		}
+		rendered.WriteString(entry.Content)
+	}
+	return rendered.String(), len(entries)
 }

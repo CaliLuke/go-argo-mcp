@@ -96,7 +96,11 @@ func (s *ArgoService) ListWorkflows(ctx context.Context, payload *genargo.ListWo
 	if err := s.authorizeNamespace(namespace); err != nil {
 		return nil, err
 	}
-	status := stringPtrValue(payload.Status)
+	filters := argoapi.WorkflowFilters{
+		Status:        stringPtrValue(payload.Status),
+		LabelSelector: stringPtrValue(payload.LabelSelector),
+		NamePrefix:    pointerValue(payload.NamePrefix),
+	}
 	limit, err := collectionLimit(payload.Limit, defaultLimit)
 	if err != nil {
 		return nil, err
@@ -107,7 +111,7 @@ func (s *ArgoService) ListWorkflows(ctx context.Context, payload *genargo.ListWo
 	if err != nil {
 		return nil, err
 	}
-	page, err := client.ListWorkflows(ctx, namespace, status, limit, continueToken)
+	page, err := client.ListWorkflows(ctx, namespace, filters, limit, continueToken)
 	if err != nil {
 		return nil, mapArgoError(err, argoTarget{action: "list", resource: "Workflows", namespace: namespace})
 	}
@@ -143,9 +147,9 @@ func (s *ArgoService) ListWorkflows(ctx context.Context, payload *genargo.ListWo
 	if page.Continue != "" {
 		res.Continue = strPtr(page.Continue)
 	}
-	if status != "" {
-		res.Status = strPtr(status)
-	}
+	setPtr(&res.Status, filters.Status)
+	setPtr(&res.LabelSelector, filters.LabelSelector)
+	setPtr(&res.NamePrefix, filters.NamePrefix)
 	return res, nil
 }
 
@@ -822,21 +826,6 @@ func filterLogs(entries []argoapi.WorkflowLogEntry, search string) []argoapi.Wor
 		}
 	}
 	return out
-}
-
-func renderLogs(entries []argoapi.WorkflowLogEntry) string {
-	if len(entries) == 0 {
-		return ""
-	}
-	lines := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.PodName != "" {
-			lines = append(lines, fmt.Sprintf("[%s] %s", entry.PodName, entry.Content))
-		} else {
-			lines = append(lines, entry.Content)
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 func formatDuration(startedAt, finishedAt string) string {

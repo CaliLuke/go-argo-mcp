@@ -78,6 +78,13 @@
       ]
     },
     {
+      "source": "io.argoproj.workflow.v1alpha1.TemplateRef",
+      "name": "TemplateRef",
+      "fields": [
+        {"source": "template", "name": "Template", "goType": "string", "json": "template", "schema": "string"}
+      ]
+    },
+    {
       "source": "io.argoproj.workflow.v1alpha1.NodeStatus",
       "name": "NodeStatus",
       "fields": [
@@ -87,6 +94,7 @@
         {"source": "type", "name": "Type", "goType": "string", "json": "type", "schema": "string"},
         {"source": "phase", "name": "Phase", "goType": "string", "json": "phase", "schema": "string"},
         {"source": "templateName", "name": "TemplateName", "goType": "string", "json": "templateName", "schema": "string"},
+        {"source": "templateRef", "name": "TemplateRef", "goType": "TemplateRef", "json": "templateRef", "schema": "ref:io.argoproj.workflow.v1alpha1.TemplateRef"},
         {"source": "boundaryID", "name": "BoundaryID", "goType": "string", "json": "boundaryID", "schema": "string"},
         {"source": "children", "name": "Children", "goType": "[]string", "json": "children", "schema": "array:string"},
         {"source": "startedAt", "name": "StartedAt", "goType": "string", "json": "startedAt", "schema": "ref:io.k8s.apimachinery.pkg.apis.meta.v1.Time", "compatibilityOverride": "Decode Kubernetes time as its JSON string."},

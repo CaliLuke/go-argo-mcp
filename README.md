@@ -64,6 +64,7 @@ Start with the filters and limit you want:
   "arguments": {
     "namespace": "argo-ci",
     "status": "Running",
+    "label_selector": "app.kubernetes.io/name=example-ci",
     "limit": 25
   }
 }
@@ -78,6 +79,7 @@ with the same limit and filters:
   "arguments": {
     "namespace": "argo-ci",
     "status": "Running",
+    "label_selector": "app.kubernetes.io/name=example-ci",
     "limit": 25,
     "continue": "opaque-token-from-the-previous-result"
   }
@@ -91,6 +93,11 @@ results contain an empty array, set `has_more` to false, and omit `continue`.
 Expired or rejected tokens return an error; the server does not restart the
 scan. `get_cron_history` sorts each returned result by start time, newest first,
 but pagination does not provide a global ordering guarantee across pages.
+
+`list_workflows` combines `label_selector` with the phase filter in the Argo
+request. An optional `name_prefix` applies a case-sensitive literal prefix
+locally. The server scans bounded Argo pages to find matches. Keep all filters
+the same when following a continuation.
 
 `get_workflow_nodes` and `get_workflow_artifacts` use offset pagination. Both
 tools default to `offset: 0` and `limit: 50`. Their maximum limit is 200. Pass
@@ -123,18 +130,23 @@ Use `source: "archive"` to read retained artifacts directly, or `source: "live"`
 to disable fallback. The container defaults to `main`; a request for `wait`
 reads only `wait-logs`, never `main-logs`. Retrieval errors remain errors.
 
-Use `node_id` to select an exact node for retained logs. Replace `pod_name` with
-`node_id` when switching from live pod logs to artifacts. These selectors cannot
-be combined. For a deleted workflow, discover its UID with
-`list_archived_workflows` and pass `archive_uid` with its original name. Workflow
-archive retention does not itself retain logs.
+Use `node_id` from `get_workflow_nodes` to select an exact node. With
+`source: "live"`, the server resolves a Pod node to its Kubernetes pod name
+within the requested workflow and namespace. You can also supply an exact
+`pod_name` for live logs. Choose one selector per call. With `source: "auto"`
+or `source: "archive"`, `node_id` selects retained logs. For a deleted workflow,
+discover its UID with `list_archived_workflows` and pass `archive_uid` with its
+original name. Workflow archive retention does not itself retain logs.
 
 Log collection defaults to 1 MiB and accepts `max_bytes` from 1 KiB to 4 MiB.
-This bounds HTTP framing for live logs and artifact text for retained logs.
-`max_lines` defaults to 200; zero returns all collected lines. `truncated` means
-only a bounded prefix was collected, so its last lines are not necessarily the
-end of the full log. At most 20 nodes contribute retained logs per call; select
-one node to inspect it directly.
+This bounds HTTP framing for live logs, artifact text for retained logs, and
+the rendered output. Use `tail_lines` with `source: "live"` to ask Argo for the
+last N log lines per pod before collection. The byte cap can still limit that
+window to a prefix. Local case-insensitive `search` runs on collected entries,
+then `max_lines` selects the last matching entries. `max_lines` defaults to 200;
+zero disables that line limit. `returned_lines` counts the complete entries
+that fit in the rendered output. `truncated` reports collection or output
+limits. At most 20 nodes contribute retained logs per call.
 
 ```json
 {
@@ -556,7 +568,7 @@ requires the CLI version and MCP initialization identity to match. Use the same
 check on a downloaded release binary:
 
 ```sh
-go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.3
+go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.4
 ```
 
 Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows. The release workflow then renders a checksummed macOS cask and multi-platform formula with `cmd/render-homebrew-formula` and commits both to `CaliLuke/homebrew-tap`. The repository must define a `HOMEBREW_TAP_GITHUB_TOKEN` Actions secret. Use a fine-grained personal access token limited to the `CaliLuke/homebrew-tap` repository with Contents read and write permission and Metadata read permission.

@@ -17,7 +17,7 @@ func TestCompatibilityWorkflowFixtures(t *testing.T) {
 		"/api/v1/workflows/argo-ci/build-123": "workflow-detail.json",
 	})
 
-	page, err := client.ListWorkflows(context.Background(), "argo-ci", "", 20, "")
+	page, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 20, "")
 	if err != nil {
 		t.Fatalf("ListWorkflows returned error: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestMalformedKnownStructuralFieldsReturnDecodeErrors(t *testing.T) {
 		request func(*Client) error
 	}{
 		{name: "workflow list items", path: "/api/v1/workflows/argo-ci", body: `{"items":{}}`, request: func(c *Client) error {
-			_, err := c.ListWorkflows(context.Background(), "argo-ci", "", 20, "")
+			_, err := c.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 20, "")
 			return err
 		}},
 		{name: "workflow metadata", path: "/api/v1/workflows/argo-ci/build", body: `{"metadata":[],"status":{}}`, request: func(c *Client) error { _, err := c.GetWorkflow(context.Background(), "argo-ci", "build"); return err }},

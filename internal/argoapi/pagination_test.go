@@ -20,7 +20,7 @@ func TestCollectionMethodsPreserveOpaqueContinuationTokens(t *testing.T) {
 		call func(*Client) (string, error)
 	}{
 		{"workflows", "/api/v1/workflows/argo-ci", `{"metadata":{"continue":"later"},"items":[{"metadata":{"name":"wf"}}]}`, func(c *Client) (string, error) {
-			page, err := c.ListWorkflows(context.Background(), "argo-ci", "", 1, cursor)
+			page, err := c.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, cursor)
 			return page.Continue, err
 		}},
 		{"CronWorkflows", "/api/v1/cron-workflows/argo-ci", `{"metadata":{"continue":"later"},"items":[{"metadata":{"name":"cron"}}]}`, func(c *Client) (string, error) {
@@ -85,7 +85,7 @@ func TestWorkflowListsRequestRemainingCountToPreserveContinuation(t *testing.T) 
 		{
 			name: "workflow list",
 			call: func(client *Client) (Page[WorkflowSummary], error) {
-				return client.ListWorkflows(context.Background(), "argo-ci", "", 1, "")
+				return client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, "")
 			},
 		},
 		{
@@ -127,7 +127,7 @@ func TestListWorkflowsPushesCanonicalKnownPhaseBeforeLimit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "rUnNiNg", 1, "")
+	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{Status: "rUnNiNg"}, 1, "")
 	if err != nil || !slices.Equal(names(page.Items), []string{"active"}) {
 		t.Fatalf("canonical phase result: page=%#v err=%v", page, err)
 	}
@@ -142,7 +142,7 @@ func TestListWorkflowsKeepsUnknownPhaseOutOfUpstreamSelector(t *testing.T) {
 	}))
 	defer server.Close()
 
-	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "internalstatus", 1, "")
+	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{Status: "internalstatus"}, 1, "")
 	if err != nil || !slices.Equal(names(page.Items), []string{"internal"}) {
 		t.Fatalf("unknown phase local filter result: page=%#v err=%v", page, err)
 	}
@@ -158,7 +158,7 @@ func TestListWorkflowsComposesCanonicalPhaseWithExistingLabels(t *testing.T) {
 	defer server.Close()
 
 	page, err := New(Config{BaseURL: server.URL}).listWorkflows(
-		context.Background(), "argo-ci", "FAILED", 1, "", "workflows.argoproj.io/cron-workflow=nightly", defaultHistoryLimit,
+		context.Background(), "argo-ci", WorkflowFilters{Status: "FAILED", LabelSelector: "workflows.argoproj.io/cron-workflow=nightly"}, 1, "", defaultHistoryLimit,
 	)
 	if err != nil || !slices.Equal(names(page.Items), []string{"nightly-001"}) {
 		t.Fatalf("combined selector result: page=%#v err=%v", page, err)
@@ -191,7 +191,7 @@ func TestListWorkflowsFilteredPagesDoNotDropMatchingTail(t *testing.T) {
 		_, _ = w.Write([]byte(`{"metadata":{"continue":"after"},"items":[{"metadata":{"name":"active-2"},"status":{"phase":"Running"}}]}`))
 	}))
 	defer server.Close()
-	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "Running", 2, "")
+	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{Status: "Running"}, 2, "")
 	if err != nil || !slices.Equal(names(page.Items), []string{"active-1", "active-2"}) || page.Continue != "after" || calls.Load() != 3 {
 		t.Fatalf("filtered tail was lost: page=%#v calls=%d err=%v", page, calls.Load(), err)
 	}
@@ -203,7 +203,7 @@ func TestCollectionPaginationRejectsOverCapacityAndFullPageCycles(t *testing.T) 
 			_, _ = w.Write([]byte(`{"metadata":{"continue":"tail"},"items":[{"metadata":{"name":"one"}},{"metadata":{"name":"two"}}]}`))
 		}))
 		defer server.Close()
-		_, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "", 1, "")
+		_, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, "")
 		if err == nil || !strings.Contains(err.Error(), "without dropping items") {
 			t.Fatalf("expected actionable over-capacity error, got %v", err)
 		}
@@ -213,7 +213,7 @@ func TestCollectionPaginationRejectsOverCapacityAndFullPageCycles(t *testing.T) 
 			_, _ = w.Write([]byte(`{"metadata":{"continue":"same"},"items":[{"metadata":{"name":"one"}}]}`))
 		}))
 		defer server.Close()
-		_, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "", 1, "same")
+		_, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, "same")
 		if err == nil || !strings.Contains(err.Error(), "continuation token") {
 			t.Fatalf("expected full-page cursor cycle error, got %v", err)
 		}
@@ -240,7 +240,7 @@ func TestCollectionPaginationBackendPageBudget(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"metadata":{"continue":"cursor-%d"},"items":[]}`, call)
 			}))
 			defer server.Close()
-			page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", "", 1, "")
+			page, err := New(Config{BaseURL: server.URL}).ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, "")
 			if (err != nil) != test.wantError || calls.Load() != maximumBackendPages || (!test.wantError && (page.Items == nil || page.Continue != "")) {
 				t.Fatalf("budget result: page=%#v calls=%d err=%v", page, calls.Load(), err)
 			}
@@ -257,7 +257,7 @@ func TestCollectionPaginationPropagatesCancellation(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := New(Config{BaseURL: server.URL}).ListWorkflows(ctx, "argo-ci", "", 1, "")
+	_, err := New(Config{BaseURL: server.URL}).ListWorkflows(ctx, "argo-ci", WorkflowFilters{}, 1, "")
 	if err == nil || !strings.Contains(err.Error(), "context canceled") {
 		t.Fatalf("expected cancellation error, got %v", err)
 	}
@@ -278,7 +278,7 @@ func TestCollectionMethodsRejectInvalidLimitsBeforeArgo(t *testing.T) {
 			client := New(Config{BaseURL: server.URL})
 			requests := []func() error{
 				func() error {
-					_, err := client.ListWorkflows(context.Background(), "argo-ci", "", limit, "")
+					_, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, limit, "")
 					return err
 				},
 				func() error {
@@ -327,7 +327,7 @@ func TestCollectionMethodsApplyInternalZeroDefaults(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	if _, err := client.ListWorkflows(context.Background(), "argo-ci", "", 0, ""); err != nil {
+	if _, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.ListCronWorkflows(context.Background(), "argo-ci", nil, 0, ""); err != nil {
@@ -357,7 +357,10 @@ func TestCollectionMethodsRejectNonStringResponseCursors(t *testing.T) {
 			defer server.Close()
 			client := New(Config{BaseURL: server.URL})
 			requests := []func() error{
-				func() error { _, err := client.ListWorkflows(context.Background(), "argo-ci", "", 1, ""); return err },
+				func() error {
+					_, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{}, 1, "")
+					return err
+				},
 				func() error {
 					_, err := client.ListCronWorkflows(context.Background(), "argo-ci", nil, 1, "")
 					return err

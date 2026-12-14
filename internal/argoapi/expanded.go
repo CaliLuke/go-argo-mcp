@@ -19,6 +19,7 @@ type WorkflowNode struct {
 	Inputs, Outputs                                              []Artifact
 	InputParameters, OutputParameters                            map[string]string
 	OutputResult, ExitCode                                       string
+	podTemplateRef                                               string
 }
 
 type Artifact struct {
@@ -72,6 +73,7 @@ func workflowDataFromModel(resp models.Workflow) *WorkflowData {
 			Inputs: artifacts(n.Inputs.Artifacts), Outputs: artifacts(n.Outputs.Artifacts),
 			InputParameters: renderParameters(n.Inputs.Parameters), OutputParameters: renderParameters(n.Outputs.Parameters),
 			OutputResult: n.Outputs.Result, ExitCode: n.Outputs.ExitCode,
+			podTemplateRef: n.TemplateRef.Template,
 		})
 	}
 	detail := WorkflowDetail{Summary: workflowSummaryFromModel(resp), Message: resp.Status.Message, Labels: nonnilStringMap(resp.Metadata.Labels), Annotations: nonnilStringMap(resp.Metadata.Annotations), Parameters: renderParameters(resp.Spec.Arguments.Parameters), Outputs: renderParameters(resp.Status.Outputs.Parameters)}

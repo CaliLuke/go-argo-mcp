@@ -38,17 +38,17 @@ var WorkflowDetailResult = Type("WorkflowDetailResult", func() {
 var WorkflowLogsResult = Type("WorkflowLogsResult", func() {
 	Attribute("namespace", String, "Kubernetes namespace")
 	Attribute("workflow", String, "Workflow name")
-	Attribute("pod", String, "Pod filter, when provided")
+	Attribute("pod", String, "Exact live pod filter, supplied directly or resolved from node_id")
 	Attribute("container", String, "Container name")
-	Attribute("total_lines", Int, "Log entries returned by Argo before local filtering")
+	Attribute("total_lines", Int, "Complete collected log entries before local filtering")
 	Attribute("matching_lines", Int, "Entries matching the search term")
-	Attribute("returned_lines", Int, "Entries included in logs")
+	Attribute("returned_lines", Int, "Complete entries included in logs")
 	Attribute("search_term", String, "Case-insensitive local search term")
 	Attribute("max_lines", Int, "Maximum matching entries returned; omitted when unlimited")
 	Attribute("note", String, "Explanation of empty or truncated results")
-	Attribute("logs", String, "Rendered log entries; empty when no entries match")
+	Attribute("logs", String, "Complete rendered log entries that fit within max_bytes")
 	Attribute("source", String, "Log source: live or archive")
-	Attribute("truncated", Boolean, "Whether collection was bounded before all available content")
+	Attribute("truncated", Boolean, "Whether a collection or rendered output limit omitted log content")
 	Required("namespace", "workflow", "container", "total_lines", "matching_lines", "returned_lines", "logs", "source", "truncated")
 })
 
@@ -57,6 +57,8 @@ var ListWorkflowsResult = Type("ListWorkflowsResult", func() {
 	Attribute("count", Int, "Number of workflows returned")
 	Attribute("namespace", String, "Kubernetes namespace queried")
 	Attribute("status", String, "Applied workflow status filter")
+	Attribute("label_selector", String, "Applied Kubernetes label selector")
+	Attribute("name_prefix", String, "Applied case-sensitive workflow name prefix")
 	Attribute("source", String, "Data source; always argo for live results")
 	Attribute("continue", String, "Opaque continuation token for the next page; replay it with the same filters and limit")
 	Attribute("has_more", Boolean, "Whether another page is available")
@@ -571,13 +573,15 @@ var _ = Service("argo", func() {
 	MCP("go-argo-mcp", version.MCPVersion)
 
 	Method("ListWorkflows", func() {
-		Description("List workflows in a namespace with an optional status filter.")
+		Description("List workflows in a namespace with optional phase, Kubernetes label selector, and literal name prefix filters.")
 		readAnnotations()
 		Payload(func() {
 			Attribute("namespace", String, "Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE")
 			Attribute("status", String, "Optional workflow status filter", func() {
 				Enum("Running", "Succeeded", "Failed", "Pending", "Error")
 			})
+			Attribute("label_selector", String, "Optional Kubernetes label selector, combined with status")
+			Attribute("name_prefix", String, "Optional case-sensitive literal workflow name prefix")
 			Attribute("limit", Int, "Maximum number of workflows to return; defaults to 50 when omitted", func() {
 				Default(50)
 				Minimum(1)
@@ -586,7 +590,7 @@ var _ = Service("argo", func() {
 			Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
 		})
 		Result(ListWorkflowsResult)
-		Tool("list_workflows", "List workflows in one Kubernetes namespace, optionally filtered by phase")
+		Tool("list_workflows", "List workflows in one Kubernetes namespace, optionally filtered by phase, labels, and name prefix")
 	})
 
 	Method("GetWorkflow", func() {
@@ -615,9 +619,10 @@ var _ = Service("argo", func() {
 				Minimum(0)
 			})
 			Attribute("source", String, "Log source", func() { Default("auto"); Enum("auto", "live", "archive") })
-			Attribute("node_id", String, "Exact archived node ID")
+			Attribute("node_id", String, "Exact workflow node ID. Use source live to resolve a Pod node; auto and archive read retained logs")
 			Attribute("archive_uid", String, "Archive UID")
-			Attribute("max_bytes", Int, "Maximum collected bytes; defaults to 1 MiB", func() { Default(1048576); Minimum(1024); Maximum(4194304) })
+			Attribute("tail_lines", Int, "With source live, request this many recent log lines per pod from Argo before collection and local search", func() { Minimum(1) })
+			Attribute("max_bytes", Int, "Maximum collected bytes and rendered bytes; defaults to 1 MiB", func() { Default(1048576); Minimum(1024); Maximum(4194304) })
 			Required("workflow_name")
 		})
 		Result(WorkflowLogsResult)

@@ -20,6 +20,60 @@ import (
 
 const integrationCursor = "  opaque+/=?& token\t"
 
+func TestLiveWorkflowListComposesFiltersAcrossPages(t *testing.T) {
+	const labelSelector = "app.kubernetes.io/name in (example-ci,example-worker)"
+	const statusSelector = labelSelector + ",workflows.argoproj.io/phase=Running"
+	type page struct {
+		name, phase, next string
+	}
+	pages := map[string]page{
+		"":                {"other-pipeline", "Running", "phase-mismatch"},
+		"phase-mismatch":  {"build-failed", "Failed", "first-match"},
+		"first-match":     {"build-first", "Running", integrationCursor},
+		integrationCursor: {"build-second", "Running", ""},
+	}
+	var calls atomic.Int32
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		query := r.URL.Query()
+		if r.URL.Path != "/api/v1/workflows/argo-ci" || query.Get("listOptions.labelSelector") != statusSelector || query.Get("listOptions.limit") != "1" {
+			t.Errorf("unexpected Argo list request: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		page, ok := pages[query.Get("listOptions.continue")]
+		if !ok {
+			t.Errorf("unexpected continuation: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"continue": page.next},
+			"items": []any{map[string]any{
+				"metadata": map[string]any{"name": page.name, "namespace": "argo-ci"},
+				"status":   map[string]any{"phase": page.phase},
+			}},
+		})
+	}))
+	defer argo.Close()
+
+	ctx := testContext(t)
+	session := newPaginationSession(t, ctx, argo.URL)
+	args := map[string]any{"status": "Running", "label_selector": labelSelector, "name_prefix": "build-", "limit": 1}
+	first := callCollectionTool(t, ctx, session, "list_workflows", args)
+	assertCollectionPage(t, first, "workflows", 1, true, integrationCursor)
+	if first["label_selector"] != labelSelector || first["name_prefix"] != "build-" ||
+		first["workflows"].([]any)[0].(map[string]any)["name"] != "build-first" {
+		t.Fatalf("unexpected filtered page: %#v", first)
+	}
+	args["continue"] = first["continue"]
+	second := callCollectionTool(t, ctx, session, "list_workflows", args)
+	assertCollectionPage(t, second, "workflows", 1, false, "")
+	if second["workflows"].([]any)[0].(map[string]any)["name"] != "build-second" || calls.Load() != 4 {
+		t.Fatalf("unexpected continued page: %#v, Argo calls %d", second, calls.Load())
+	}
+}
+
 func TestCollectionToolSchemasAndPageSequences(t *testing.T) {
 	var argoCalls atomic.Int32
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

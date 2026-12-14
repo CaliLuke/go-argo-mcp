@@ -7,15 +7,26 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName, podName, container string, maxBytes int) ([]WorkflowLogEntry, bool, error) {
+type WorkflowLogOptions struct {
+	PodName   string
+	Container string
+	MaxBytes  int
+	TailLines int
+}
+
+func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName string, options WorkflowLogOptions) ([]WorkflowLogEntry, bool, error) {
 	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(workflowName) + "/log"
-	query := map[string]string{"logOptions.container": container}
-	if podName != "" {
-		query["podName"] = podName
+	query := map[string]string{"logOptions.container": options.Container}
+	if options.PodName != "" {
+		query["podName"] = options.PodName
+	}
+	if options.TailLines > 0 {
+		query["logOptions.tailLines"] = strconv.Itoa(options.TailLines)
 	}
 	req, err := c.newRequest(ctx, http.MethodGet, endpoint, query, nil)
 	if err != nil {
@@ -34,16 +45,16 @@ func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName, p
 	if encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return nil, false, fmt.Errorf("argo log response uses unsupported content encoding")
 	}
-	if maxBytes <= 0 {
+	if options.MaxBytes <= 0 {
 		return nil, false, fmt.Errorf("max_bytes must be positive")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(options.MaxBytes)+1))
 	if err != nil {
 		return nil, false, fmt.Errorf("read Argo log stream: %w", err)
 	}
-	truncated := len(body) > maxBytes
+	truncated := len(body) > options.MaxBytes
 	if truncated {
-		body = body[:maxBytes]
+		body = body[:options.MaxBytes]
 		if last := strings.LastIndexByte(string(body), '\n'); last >= 0 {
 			body = body[:last+1]
 		} else {

@@ -56,20 +56,25 @@ type Outputs struct {
 	ExitCode   string      `json:"exitCode,omitempty"`
 }
 
+type TemplateRef struct {
+	Template string `json:"template,omitempty"`
+}
+
 type NodeStatus struct {
-	ID           string   `json:"id,omitempty"`
-	Name         string   `json:"name,omitempty"`
-	DisplayName  string   `json:"displayName,omitempty"`
-	Type         string   `json:"type,omitempty"`
-	Phase        string   `json:"phase,omitempty"`
-	TemplateName string   `json:"templateName,omitempty"`
-	BoundaryID   string   `json:"boundaryID,omitempty"`
-	Children     []string `json:"children,omitempty"`
-	StartedAt    string   `json:"startedAt,omitempty"`
-	FinishedAt   string   `json:"finishedAt,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	Inputs       Inputs   `json:"inputs,omitempty"`
-	Outputs      Outputs  `json:"outputs,omitempty"`
+	ID           string      `json:"id,omitempty"`
+	Name         string      `json:"name,omitempty"`
+	DisplayName  string      `json:"displayName,omitempty"`
+	Type         string      `json:"type,omitempty"`
+	Phase        string      `json:"phase,omitempty"`
+	TemplateName string      `json:"templateName,omitempty"`
+	TemplateRef  TemplateRef `json:"templateRef,omitempty"`
+	BoundaryID   string      `json:"boundaryID,omitempty"`
+	Children     []string    `json:"children,omitempty"`
+	StartedAt    string      `json:"startedAt,omitempty"`
+	FinishedAt   string      `json:"finishedAt,omitempty"`
+	Message      string      `json:"message,omitempty"`
+	Inputs       Inputs      `json:"inputs,omitempty"`
+	Outputs      Outputs     `json:"outputs,omitempty"`
 }
 
 type Template struct {

@@ -28,7 +28,7 @@ func TestClientUsesBearerAuthentication(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL, Token: "secret-token"})
-	if _, err := client.ListWorkflows(context.Background(), "default", "", 50, ""); err != nil {
+	if _, err := client.ListWorkflows(context.Background(), "default", WorkflowFilters{}, 50, ""); err != nil {
 		t.Fatalf("ListWorkflows returned error: %v", err)
 	}
 }
@@ -44,7 +44,7 @@ func TestClientUsesBasicAuthentication(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL, Username: "argo-user", Password: "argo-pass"})
-	if _, err := client.ListWorkflows(context.Background(), "default", "", 50, ""); err != nil {
+	if _, err := client.ListWorkflows(context.Background(), "default", WorkflowFilters{}, 50, ""); err != nil {
 		t.Fatalf("ListWorkflows returned error: %v", err)
 	}
 }
@@ -59,7 +59,7 @@ func TestClientDoesNotFollowRedirectsWithCredentials(t *testing.T) {
 	}))
 	defer source.Close()
 	client := New(Config{BaseURL: source.URL, Token: sentinel})
-	_, err := client.ListWorkflows(context.Background(), "default", "", 50, "")
+	_, err := client.ListWorkflows(context.Background(), "default", WorkflowFilters{}, 50, "")
 	if err == nil {
 		t.Fatal("redirect returned success")
 	}
@@ -87,7 +87,7 @@ func TestRedirectCredentialIsAbsentFromActualExportedTelemetry(t *testing.T) {
 	defer source.Close()
 	wrapped := loomotel.WrapHTTPClient(&http.Client{}, loomotel.HTTPClientConfig{ServiceName: "argo-api", MetricMode: loomotel.HTTPMetricModeOTelOnly})
 	client := New(Config{BaseURL: source.URL, Token: sentinel, HTTPClient: wrapped})
-	if _, err := client.ListWorkflows(context.Background(), "default", "", 50, ""); err == nil {
+	if _, err := client.ListWorkflows(context.Background(), "default", WorkflowFilters{}, 50, ""); err == nil {
 		t.Fatal("redirect returned success")
 	}
 	spans := recorder.Ended()
@@ -128,7 +128,7 @@ func TestListWorkflowsAppliesLimitAfterLocalStatusFilter(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL})
-	page, err := client.ListWorkflows(context.Background(), "argo-ci", "Running", 1, "")
+	page, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{Status: "Running"}, 1, "")
 	if err != nil {
 		t.Fatalf("ListWorkflows returned error: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestListWorkflowsFindsMatchingStatusOnLaterPage(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL})
-	page, err := client.ListWorkflows(context.Background(), "argo-ci", "Running", 1, "")
+	page, err := client.ListWorkflows(context.Background(), "argo-ci", WorkflowFilters{Status: "Running"}, 1, "")
 	if err != nil {
 		t.Fatalf("ListWorkflows returned error: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestWorkflowLogsDecodesSSEFrames(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20)
+	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("GetWorkflowLogs returned error: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestWorkflowLogsReportsStreamError(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20); err == nil {
+	if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20}); err == nil {
 		t.Fatal("stream error must not look like empty logs")
 	}
 }
@@ -357,7 +357,7 @@ func TestWorkflowLogsReportsNullStreamError(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20); err == nil {
+	if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20}); err == nil {
 		t.Fatal("a present error key must fail even when its value is null")
 	}
 }
@@ -368,7 +368,7 @@ func TestWorkflowLogsFallsBackForEmptyOrNullResult(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20)
+	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("GetWorkflowLogs returned error: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestWorkflowLogsDoNotMergeOuterFieldsIntoNonemptyResult(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(Config{BaseURL: server.URL})
-	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20)
+	entries, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("GetWorkflowLogs returned error: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestWorkflowLogsRejectMalformedNestedResultStructures(t *testing.T) {
 			}))
 			defer server.Close()
 			client := New(Config{BaseURL: server.URL})
-			if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", "", "main", 1<<20); err == nil {
+			if _, _, err := client.GetWorkflowLogs(context.Background(), "argo-ci", "build", WorkflowLogOptions{Container: "main", MaxBytes: 1 << 20}); err == nil {
 				t.Fatalf("malformed nested result %s used outer fallback", result)
 			}
 		})

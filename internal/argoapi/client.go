@@ -93,6 +93,12 @@ type Page[T any] struct {
 	Continue string
 }
 
+type WorkflowFilters struct {
+	Status        string
+	LabelSelector string
+	NamePrefix    string
+}
+
 const (
 	defaultCollectionLimit = 50
 	defaultHistoryLimit    = 10
@@ -170,11 +176,11 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.baseURL != ""
 }
 
-func (c *Client) ListWorkflows(ctx context.Context, namespace, status string, limit int, continueToken string) (Page[WorkflowSummary], error) {
-	return c.listWorkflows(ctx, namespace, status, limit, continueToken, "", defaultCollectionLimit)
+func (c *Client) ListWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string) (Page[WorkflowSummary], error) {
+	return c.listWorkflows(ctx, namespace, filters, limit, continueToken, defaultCollectionLimit)
 }
 
-func (c *Client) listWorkflows(ctx context.Context, namespace, status string, limit int, continueToken, labelSelector string, defaultLimit int) (Page[WorkflowSummary], error) {
+func (c *Client) listWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string, defaultLimit int) (Page[WorkflowSummary], error) {
 	limit, err := boundedLimit(limit, defaultLimit)
 	if err != nil {
 		return Page[WorkflowSummary]{}, err
@@ -183,15 +189,15 @@ func (c *Client) listWorkflows(ctx context.Context, namespace, status string, li
 	// Some Argo versions' default has-more check only consults archived rows.
 	// Request remaining counts to preserve live-workflow cursors.
 	query := map[string]string{"listOptions.fieldSelector": "ext.showRemainingItemCount=true"}
-	if labelSelector != "" {
-		query["listOptions.labelSelector"] = labelSelector
-	}
-	if phase := canonicalWorkflowPhase(status); phase != "" {
-		phaseSelector := workflowPhaseLabel + "=" + phase
-		if labelSelector != "" {
-			phaseSelector = labelSelector + "," + phaseSelector
+	selector := filters.LabelSelector
+	if phase := canonicalWorkflowPhase(filters.Status); phase != "" {
+		if selector != "" {
+			selector += ","
 		}
-		query["listOptions.labelSelector"] = phaseSelector
+		selector += workflowPhaseLabel + "=" + phase
+	}
+	if selector != "" {
+		query["listOptions.labelSelector"] = selector
 	}
 	return scanPages(ctx, limit, continueToken, "workflow list", func(ctx context.Context, pageSize int, cursor string) ([]models.Workflow, string, error) {
 		var resp models.WorkflowList
@@ -200,7 +206,7 @@ func (c *Client) listWorkflows(ctx context.Context, namespace, status string, li
 		})
 	}, func(item models.Workflow) (WorkflowSummary, bool) {
 		summary := workflowSummaryFromModel(item)
-		if summary.Name == "" || status != "" && !strings.EqualFold(summary.Status, status) {
+		if summary.Name == "" || !strings.HasPrefix(summary.Name, filters.NamePrefix) || filters.Status != "" && !strings.EqualFold(summary.Status, filters.Status) {
 			return WorkflowSummary{}, false
 		}
 		return summary, true
@@ -337,7 +343,7 @@ func (c *Client) GetCronHistory(ctx context.Context, namespace, name string, lim
 		return Page[WorkflowSummary]{}, err
 	}
 	labelSelector := "workflows.argoproj.io/cron-workflow=" + name
-	history, err := c.listWorkflows(ctx, namespace, "", limit, continueToken, labelSelector, defaultHistoryLimit)
+	history, err := c.listWorkflows(ctx, namespace, WorkflowFilters{LabelSelector: labelSelector}, limit, continueToken, defaultHistoryLimit)
 	if err != nil {
 		return Page[WorkflowSummary]{}, err
 	}

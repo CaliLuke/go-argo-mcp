@@ -6,10 +6,52 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 	"github.com/CaliLuke/go-argo-mcp/internal/argoapi"
 )
+
+func TestWorkflowLogRenderCapCountsCompleteEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		entries   []argoapi.WorkflowLogEntry
+		wantLogs  string
+		wantCount int
+	}{
+		{
+			name: "two entries exceed budget",
+			entries: []argoapi.WorkflowLogEntry{
+				{PodName: "pod", Content: strings.Repeat("é", 300)},
+				{PodName: "pod", Content: strings.Repeat("x", 600)},
+			},
+			wantLogs: "[pod] " + strings.Repeat("é", 300), wantCount: 1,
+		},
+		{
+			name:    "pod prefix makes a single entry exceed budget",
+			entries: []argoapi.WorkflowLogEntry{{PodName: "pod", Content: strings.Repeat("é", 512)}},
+		},
+		{
+			name: "separator consumes budget",
+			entries: []argoapi.WorkflowLogEntry{
+				{Content: strings.Repeat("x", 1023)},
+				{Content: "y"},
+			},
+			wantLogs: strings.Repeat("x", 1023), wantCount: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := buildWorkflowLogsResult("argo-ci", "build", "main", "", "", 0, 1024, tc.entries, "live", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Truncated || !utf8.ValidString(result.Logs) || result.Logs != tc.wantLogs || result.ReturnedLines != tc.wantCount ||
+				result.TotalLines != len(tc.entries) || result.MatchingLines != len(tc.entries) {
+				t.Fatalf("unexpected bounded result: %#v", result)
+			}
+		})
+	}
+}
 
 func TestGetWorkflowLogsAutoFallsBackFromEmptyLiveToExactArtifact(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,5 +151,27 @@ func TestGetWorkflowLogsArchiveReportsAbsentExactContainer(t *testing.T) {
 	}
 	if result.Source != "archive" || result.TotalLines != 0 || result.Note == nil || !strings.Contains(*result.Note, "wait-logs") {
 		t.Fatalf("absence was not explicit: %#v", result)
+	}
+}
+
+func TestRetainedLogCollectionOmitsPartialFinalEntry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/workflows/argo-ci/build":
+			_, _ = w.Write([]byte(`{"metadata":{"name":"build","namespace":"argo-ci"},"status":{"nodes":{"a":{"id":"a","name":"pod-a","outputs":{"artifacts":[{"name":"main-logs"}]}}}}}`))
+		case "/artifact-files/argo-ci/workflows/build/a/outputs/main-logs":
+			_, _ = w.Write([]byte("whole entry\n" + strings.Repeat("é", 600) + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), DefaultNamespace: "argo-ci"})
+	result, err := svc.GetWorkflowLogs(context.Background(), &genargo.GetWorkflowLogsPayload{WorkflowName: "build", Source: "archive", MaxBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Truncated || result.TotalLines != 1 || result.ReturnedLines != 1 || result.Logs != "[pod-a] whole entry" {
+		t.Fatalf("unexpected retained log prefix: %#v", result)
 	}
 }

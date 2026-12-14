@@ -15,7 +15,8 @@ import (
 
 // MCP service for Argo Workflows operations.
 type Service interface {
-	// List workflows in a namespace with an optional status filter.
+	// List workflows in a namespace with optional phase, Kubernetes label
+	// selector, and literal name prefix filters.
 	ListWorkflows(context.Context, *ListWorkflowsPayload) (res *ListWorkflowsResult, err error)
 	// Get detailed information about a specific workflow.
 	GetWorkflow(context.Context, *GetWorkflowPayload) (res *WorkflowDetailResult, err error)
@@ -432,11 +433,15 @@ type GetWorkflowLogsPayload struct {
 	MaxLines int `json:"max_lines"`
 	// Log source
 	Source string `json:"source"`
-	// Exact archived node ID
+	// Exact workflow node ID. Use source live to resolve a Pod node; auto and
+	// archive read retained logs
 	NodeID *string `json:"node_id,omitzero"`
 	// Archive UID
 	ArchiveUID *string `json:"archive_uid,omitzero"`
-	// Maximum collected bytes; defaults to 1 MiB
+	// With source live, request this many recent log lines per pod from Argo
+	// before collection and local search
+	TailLines *int `json:"tail_lines,omitzero"`
+	// Maximum collected bytes and rendered bytes; defaults to 1 MiB
 	MaxBytes int `json:"max_bytes"`
 }
 
@@ -661,6 +666,10 @@ type ListWorkflowsPayload struct {
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional workflow status filter
 	Status *string `json:"status,omitzero"`
+	// Optional Kubernetes label selector, combined with status
+	LabelSelector *string `json:"label_selector,omitzero"`
+	// Optional case-sensitive literal workflow name prefix
+	NamePrefix *string `json:"name_prefix,omitzero"`
 	// Maximum number of workflows to return; defaults to 50 when omitted
 	Limit int `json:"limit"`
 	// Opaque continuation token returned by a previous call; replay with the same
@@ -679,6 +688,10 @@ type ListWorkflowsResult struct {
 	Namespace *string `json:"namespace,omitzero"`
 	// Applied workflow status filter
 	Status *string `json:"status,omitzero"`
+	// Applied Kubernetes label selector
+	LabelSelector *string `json:"label_selector,omitzero"`
+	// Applied case-sensitive workflow name prefix
+	NamePrefix *string `json:"name_prefix,omitzero"`
 	// Data source; always argo for live results
 	Source string `json:"source"`
 	// Opaque continuation token for the next page; replay it with the same filters
@@ -1024,15 +1037,15 @@ type WorkflowLogsResult struct {
 	Namespace string `json:"namespace"`
 	// Workflow name
 	Workflow string `json:"workflow"`
-	// Pod filter, when provided
+	// Exact live pod filter, supplied directly or resolved from node_id
 	Pod *string `json:"pod,omitzero"`
 	// Container name
 	Container string `json:"container"`
-	// Log entries returned by Argo before local filtering
+	// Complete collected log entries before local filtering
 	TotalLines int `json:"total_lines"`
 	// Entries matching the search term
 	MatchingLines int `json:"matching_lines"`
-	// Entries included in logs
+	// Complete entries included in logs
 	ReturnedLines int `json:"returned_lines"`
 	// Case-insensitive local search term
 	SearchTerm *string `json:"search_term,omitzero"`
@@ -1040,11 +1053,11 @@ type WorkflowLogsResult struct {
 	MaxLines *int `json:"max_lines,omitzero"`
 	// Explanation of empty or truncated results
 	Note *string `json:"note,omitzero"`
-	// Rendered log entries; empty when no entries match
+	// Complete rendered log entries that fit within max_bytes
 	Logs string `json:"logs"`
 	// Log source: live or archive
 	Source string `json:"source"`
-	// Whether collection was bounded before all available content
+	// Whether a collection or rendered output limit omitted log content
 	Truncated bool `json:"truncated"`
 }
 

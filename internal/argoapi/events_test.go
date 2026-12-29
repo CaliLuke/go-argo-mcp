@@ -268,6 +268,7 @@ func TestObserveWorkflowEventsRejectsFrameAndStreamOverflow(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"frame", strings.Repeat("x", maxEventFrameBytes+1) + "\n"},
 		{"stream", strings.Repeat(": "+strings.Repeat("x", 60000)+"\n", 18)},
+		{"CRLF exceeds budget by one byte", strings.Repeat(":"+strings.Repeat("x", 4093)+"\r\n", 256) + ":"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,29 @@ import (
 	"github.com/CaliLuke/go-argo-mcp/internal/argoapi"
 	"github.com/CaliLuke/go-argo-mcp/internal/service"
 )
+
+func sdkSession(t *testing.T, svc *service.ArgoService) *mcp.ClientSession {
+	t.Helper()
+	server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{
+		Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(server.Handler)
+	t.Cleanup(httpServer.Close)
+	session := connectHTTP(t, httpServer.URL)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func readSession(t *testing.T, argoURL string) *mcp.ClientSession {
+	t.Helper()
+	return sdkSession(t, service.NewArgoService(service.ArgoServiceConfig{
+		Client:           argoapi.New(argoapi.Config{BaseURL: argoURL}),
+		DefaultNamespace: "argo-ci",
+	}))
+}
 
 func TestArgoFailureDiagnosticsThroughSDK(t *testing.T) {
 	const secret = "private-upstream-detail"
@@ -65,16 +89,7 @@ func TestArgoFailureDiagnosticsThroughSDK(t *testing.T) {
 			svc := service.NewArgoService(service.ArgoServiceConfig{
 				Client: argoapi.New(clientConfig),
 			})
-			server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{
-				Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			httpServer := httptest.NewServer(server.Handler)
-			t.Cleanup(httpServer.Close)
-			session := connectHTTP(t, httpServer.URL)
-			t.Cleanup(func() { _ = session.Close() })
+			session := sdkSession(t, svc)
 
 			probe := callTool(t, session, "get_server_context", nil)
 			if probe.IsError {
@@ -85,7 +100,7 @@ func TestArgoFailureDiagnosticsThroughSDK(t *testing.T) {
 				t.Fatalf("unexpected version probe result: %#v", probeResult)
 			}
 			status, hasStatus := probeResult["argo_http_status"]
-			if hasStatus != (tc.status != 0) || (hasStatus && status != float64(tc.status)) {
+			if hasStatus != (tc.status != 0) || (hasStatus && status != json.Number(strconv.Itoa(tc.status))) {
 				t.Fatalf("unexpected upstream HTTP status: %#v", probeResult)
 			}
 			read := callTool(t, session, "list_workflows", nil)
@@ -110,20 +125,7 @@ func TestArgoFailureDiagnosticsThroughSDK(t *testing.T) {
 func TestNewReadAndLintToolsReportMissingArgoConfigurationThroughSDK(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sdkServer, err := mcpargo.NewSDKServer(service.NewArgoService(service.ArgoServiceConfig{DefaultNamespace: "argo-ci"}), &mcpargo.SDKServerOptions{
-		Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpServer := httptest.NewServer(sdkServer.Handler)
-	defer httpServer.Close()
-	client := mcp.NewClient(&mcp.Implementation{Name: "missing-config-test", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL, HTTPClient: &http.Client{Timeout: 5 * time.Second}, DisableStandaloneSSE: true}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
+	session := sdkSession(t, service.NewArgoService(service.ArgoServiceConfig{DefaultNamespace: "argo-ci"}))
 
 	tools := []struct {
 		name string
@@ -151,7 +153,7 @@ func TestNewReadAndLintToolsReportMissingArgoConfigurationThroughSDK(t *testing.
 	}
 }
 
-func TestAllToolsAreAdvertisedAndCallable(t *testing.T) {
+func TestWorkflowToolsThroughSDK(t *testing.T) {
 	argo := httptest.NewServer(http.HandlerFunc(simulatedArgo))
 	defer argo.Close()
 	svc := service.NewArgoService(service.ArgoServiceConfig{
@@ -161,34 +163,12 @@ func TestAllToolsAreAdvertisedAndCallable(t *testing.T) {
 			AllowedNamespaces: []string{"argo-ci"},
 		},
 	})
-	server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{
-		Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSDKServer returned error: %v", err)
-	}
-	httpServer := httptest.NewServer(server.Handler)
-	defer httpServer.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "integration-test", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             httpServer.URL,
-		HTTPClient:           &http.Client{Timeout: 5 * time.Second},
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("connect MCP client: %v", err)
-	}
-	defer session.Close()
+	session := sdkSession(t, svc)
+	ctx := testContext(t)
 
 	listed, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools returned error: %v", err)
-	}
-	if len(listed.Tools) != 30 {
-		t.Fatalf("expected 30 tools, got %d", len(listed.Tools))
 	}
 	toolsByName := make(map[string]*mcp.Tool, len(listed.Tools))
 	for _, tool := range listed.Tools {
@@ -254,46 +234,28 @@ func TestAllToolsAreAdvertisedAndCallable(t *testing.T) {
 			if result.IsError {
 				t.Fatalf("tool returned error: %#v", result.Content)
 			}
-			if result.StructuredContent == nil {
-				t.Fatal("expected generated structured output")
-			}
-			if call.name == "lint_workflow" {
-				if got := structuredMap(t, result)["name"]; got != "build" {
+			output := structuredMap(t, result)
+			switch call.name {
+			case "lint_workflow":
+				if got := output["name"]; got != "build" {
 					t.Fatalf("lint result name=%#v, want Argo response name", got)
 				}
-			}
-			if call.name == "terminate_workflow" || call.name == "retry_workflow" || call.name == "toggle_cron_suspension" || call.name == "submit_workflow_template" || call.name == "suspend_workflow" || call.name == "resume_workflow" || call.name == "resubmit_workflow" || call.name == "trigger_cron_workflow" {
-				encoded, err := json.Marshal(result.StructuredContent)
-				if err != nil {
-					t.Fatalf("encode action result: %v", err)
-				}
-				var action map[string]any
-				if err := json.Unmarshal(encoded, &action); err != nil {
-					t.Fatalf("decode action result: %v", err)
-				}
-				if action["status"] != "denied" {
-					t.Fatalf("default policy must deny mutation: %#v", action)
+			case "terminate_workflow", "retry_workflow", "toggle_cron_suspension", "submit_workflow_template",
+				"suspend_workflow", "resume_workflow", "resubmit_workflow", "trigger_cron_workflow":
+				if output["status"] != "denied" {
+					t.Fatalf("default policy must deny mutation: %#v", output)
 				}
 				if call.name != "submit_workflow_template" && call.name != "resubmit_workflow" && call.name != "trigger_cron_workflow" {
 					setting := "MCP_ALLOW_MUTATIONS=true"
 					if call.name == "terminate_workflow" || call.name == "retry_workflow" {
 						setting = "MCP_ALLOW_DESTRUCTIVE=true"
 					}
-					instructions, _ := action["instructions"].(string)
+					instructions, _ := output["instructions"].(string)
 					if !strings.Contains(instructions, setting) || !strings.Contains(instructions, "No Argo request was made") {
-						t.Fatalf("denied mutation should name the setting and side-effect status: %#v", action)
+						t.Fatalf("denied mutation should name the setting and side-effect status: %#v", output)
 					}
 				}
-			}
-			if call.name == "list_cron_workflows" || call.name == "get_cron_workflow" {
-				encoded, err := json.Marshal(result.StructuredContent)
-				if err != nil {
-					t.Fatalf("encode structured result: %v", err)
-				}
-				var output map[string]any
-				if err := json.Unmarshal(encoded, &output); err != nil {
-					t.Fatalf("decode structured result: %v", err)
-				}
+			case "list_cron_workflows", "get_cron_workflow":
 				if call.name == "list_cron_workflows" {
 					items, ok := output["cron_workflows"].([]any)
 					if !ok || len(items) != 1 {
@@ -360,26 +322,8 @@ func TestMutationToolsCallArgoOnlyWhenEnabledAndConfirmed(t *testing.T) {
 			AllowedNamespaces:   []string{"argo-ci"},
 		},
 	})
-	server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{
-		Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSDKServer returned error: %v", err)
-	}
-	httpServer := httptest.NewServer(server.Handler)
-	defer httpServer.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "mutation-test", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             httpServer.URL,
-		HTTPClient:           &http.Client{Timeout: 5 * time.Second},
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("connect MCP client: %v", err)
-	}
-	defer session.Close()
+	session := sdkSession(t, svc)
+	ctx := testContext(t)
 
 	call := func(name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -387,15 +331,7 @@ func TestMutationToolsCallArgoOnlyWhenEnabledAndConfirmed(t *testing.T) {
 		if err != nil || result.IsError {
 			t.Fatalf("%s failed: result=%#v err=%v", name, result, err)
 		}
-		encoded, err := json.Marshal(result.StructuredContent)
-		if err != nil {
-			t.Fatalf("encode %s result: %v", name, err)
-		}
-		var output map[string]any
-		if err := json.Unmarshal(encoded, &output); err != nil {
-			t.Fatalf("decode %s result: %v", name, err)
-		}
-		return output
+		return structuredMap(t, result)
 	}
 
 	preview := call("terminate_workflow", map[string]any{"name": "build-123", "reason": "stuck"})
@@ -449,20 +385,8 @@ func TestExpandedGeneratedBoundsRejectBeforeArgo(t *testing.T) {
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); simulatedArgo(w, r) }))
 	defer argo.Close()
 	svc := service.NewArgoService(service.ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: argo.URL}), DefaultNamespace: "argo-ci", Policy: service.Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: false}})
-	server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{Adapter: &mcpargo.MCPAdapterOptions{StructuredStreamJSON: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpServer := httptest.NewServer(server.Handler)
-	defer httpServer.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "bounds", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL, HTTPClient: &http.Client{Timeout: 5 * time.Second}, DisableStandaloneSSE: true}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
+	session := sdkSession(t, svc)
+	ctx := testContext(t)
 	for _, tool := range []string{"get_workflow_nodes", "get_workflow_events", "list_archived_workflows", "get_workflow_artifacts"} {
 		for _, invalid := range []any{0, -1, 201, nil} {
 			before := calls.Load()
@@ -511,7 +435,7 @@ func TestExpandedDefaultsAndRecoveryExamplesAreReplayable(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	listed, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -577,7 +501,7 @@ func TestDiagnosticEmptyChildrenAndNewErrorClassThroughSDK(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_workflow_nodes", Arguments: map[string]any{"name": "build"}})
 	if err != nil || result.IsError {
 		t.Fatalf("nodes result=%#v err=%v", result, err)

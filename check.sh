@@ -14,9 +14,9 @@ go vet ./...
 
 echo "==> imports and formatting"
 if [[ "$fix" == "--fix" ]]; then
-  goimports -w $(go list -f '{{.Dir}}' ./...)
+  goimports -w cmd design internal
 else
-  unformatted="$(goimports -l $(go list -f '{{.Dir}}' ./...))"
+  unformatted="$(goimports -l cmd design internal)"
   if [[ -n "$unformatted" ]]; then
     printf '%s\n' "$unformatted"
     exit 1
@@ -24,13 +24,7 @@ else
 fi
 
 echo "==> module tidy drift"
-tmp_dir="$(mktemp -d)"
-trap 'rm -rf "$tmp_dir"' EXIT
-cp go.mod "$tmp_dir/go.mod"
-cp go.sum "$tmp_dir/go.sum"
-go mod tidy
-diff -u "$tmp_dir/go.mod" go.mod
-diff -u "$tmp_dir/go.sum" go.sum
+go mod tidy -diff
 
 echo "==> golangci-lint"
 if [[ "$fix" == "--fix" ]]; then
@@ -40,14 +34,14 @@ else
 fi
 
 echo "==> dead code"
-dead_output="$(deadcode -test ./... || true)"
+dead_output="$(deadcode -test ./...)"
 if [[ -n "$dead_output" ]]; then
   printf '%s\n' "$dead_output"
   exit 1
 fi
 
 echo "==> duplication"
-dupl_output="$(find ./cmd ./design ./internal -name '*.go' ! -name '*_test.go' -print | dupl -plumbing -threshold 75 -files || true)"
+dupl_output="$(find ./cmd ./design ./internal -name '*.go' ! -name '*_test.go' -print | dupl -plumbing -threshold 75 -files)"
 if [[ -n "$dupl_output" ]]; then
   printf '%s\n' "$dupl_output"
   exit 1

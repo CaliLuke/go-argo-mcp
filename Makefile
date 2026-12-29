@@ -4,7 +4,7 @@ FORMULA_VERSION ?= 0.0.0
 
 generate:
 	go run ./cmd/generate-argo-models
-	loom gen github.com/CaliLuke/go-argo-mcp/design
+	go run github.com/CaliLuke/loom/cmd/loom@$$(go list -m -f '{{.Version}}' github.com/CaliLuke/loom) gen github.com/CaliLuke/go-argo-mcp/design
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o go-argo-mcp ./cmd/go-argo-mcp

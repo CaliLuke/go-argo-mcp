@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,8 @@ type Record struct {
 }
 
 type Logger struct {
-	mu     sync.Mutex
-	file   *os.File
-	closed bool
+	file      *os.File
+	closeFile func() error
 }
 
 func Open(path string) (*Logger, error) {
@@ -40,61 +40,51 @@ func Open(path string) (*Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Logger{file: file}, nil
+	return &Logger{file: file, closeFile: sync.OnceValue(file.Close)}, nil
 }
 
 func (l *Logger) Close() error {
 	if l == nil {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return nil
-	}
-	l.closed = true
-	return l.file.Close()
+	return l.closeFile()
 }
 
 func (l *Logger) Interceptor() mcpargo.ToolCallInterceptor {
 	return func(ctx context.Context, info mcpargo.ToolCallInterceptorInfo, payload *mcpargo.ToolsCallPayload, next mcpargo.ToolCallHandler) (*mcpargo.ToolsCallResult, error) {
 		start := time.Now()
 		result, err := next(ctx, payload)
+		elapsed := time.Since(start)
+		summary, denied := resultSummary(result)
 		status := "SUCCESS"
-		if err != nil || result != nil && result.IsError != nil && *result.IsError {
+		switch {
+		case err != nil || result != nil && result.IsError != nil && *result.IsError:
 			status = "ERROR"
+			if summary == "" {
+				summary = "tool call failed"
+			}
+		case denied:
+			status = "DENIED"
 		}
-		summary := resultSummary(result)
-		if summary == "" && err != nil {
-			summary = "tool call failed"
-		}
-		_ = l.write(Record{
+		record := Record{
 			Tool:       info.Tool(),
-			Arguments:  redactArguments(info.Tool(), info.RawArguments()),
+			Arguments:  redactArguments(info.RawArguments()),
 			Status:     status,
-			Summary:    truncate(summary, maxSummaryLength),
-			DurationMS: time.Since(start).Milliseconds(),
+			Summary:    summary,
+			DurationMS: elapsed.Milliseconds(),
 			ExecutedAt: time.Now().UTC(),
-		})
+		}
+		// Encode writes one line to the append-only file in a single write.
+		if writeErr := json.NewEncoder(l.file).Encode(record); writeErr != nil {
+			log.Printf("write MCP audit log: %v", writeErr)
+		}
 		return result, err
 	}
 }
 
-func (l *Logger) write(record Record) error {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return errors.New("audit logger is closed")
-	}
-	return json.NewEncoder(l.file).Encode(record)
-}
-
-func resultSummary(result *mcpargo.ToolsCallResult) string {
+func resultSummary(result *mcpargo.ToolsCallResult) (text string, denied bool) {
 	if result == nil {
-		return ""
+		return "", false
 	}
 	raw := bytes.TrimSpace(result.StructuredContent)
 	if len(raw) == 0 {
@@ -105,27 +95,26 @@ func resultSummary(result *mcpargo.ToolsCallResult) string {
 			}
 		}
 	}
-	var structured map[string]any
-	if err := json.Unmarshal(raw, &structured); err != nil {
-		return ""
+	// Decode only the allowed scalars. Workflow logs and nested objects can
+	// contain credentials and may be much larger than the summary itself.
+	var summary struct {
+		Count     *int   `json:"count,omitempty"`
+		Name      string `json:"name,omitempty"`
+		Namespace string `json:"namespace,omitempty"`
+		Status    string `json:"status,omitempty"`
 	}
-	safe := make(map[string]any)
-	for _, key := range []string{"status", "count", "namespace", "name"} {
-		if value, ok := structured[key]; ok {
-			safe[key] = value
-		}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		return "", summary.Status == "denied"
 	}
-	if len(safe) == 0 {
-		return ""
+	denied = summary.Status == "denied"
+	encoded, err := json.Marshal(summary)
+	if err != nil || len(encoded) > maxSummaryLength || string(encoded) == "{}" {
+		return "", denied
 	}
-	encoded, err := json.Marshal(safe)
-	if err != nil {
-		return ""
-	}
-	return string(encoded)
+	return string(encoded), denied
 }
 
-func redactArguments(tool string, raw []byte) json.RawMessage {
+func redactArguments(raw []byte) json.RawMessage {
 	if len(raw) == 0 {
 		return json.RawMessage(`{}`)
 	}
@@ -133,7 +122,7 @@ func redactArguments(tool string, raw []byte) json.RawMessage {
 	if json.Unmarshal(raw, &value) != nil {
 		return json.RawMessage(`{"redacted":"invalid JSON"}`)
 	}
-	redactValue(value, auditRedactionPolicy(tool))
+	redactValue(value)
 	redacted, err := json.Marshal(value)
 	if err != nil {
 		return json.RawMessage(`{"redacted":"unavailable"}`)
@@ -141,44 +130,23 @@ func redactArguments(tool string, raw []byte) json.RawMessage {
 	return redacted
 }
 
-type redactionPolicy struct {
-	manifest   bool
-	parameters bool
-}
-
-func auditRedactionPolicy(tool string) redactionPolicy {
-	switch tool {
-	case "lint_workflow", "lint_workflow_template":
-		return redactionPolicy{manifest: true}
-	case "submit_workflow_template", "resubmit_workflow", "trigger_cron_workflow":
-		return redactionPolicy{parameters: true}
-	default:
-		return redactionPolicy{}
-	}
-}
-
-func redactValue(value any, policy redactionPolicy) {
+func redactValue(value any) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
 			lower := strings.ToLower(key)
-			if policy.manifest && lower == "manifest_json" {
-				typed[key] = "[REDACTED]"
-				continue
-			}
-			if policy.parameters && lower == "parameters" {
+			switch {
+			case lower == "parameters":
 				typed[key] = summarizeParameters(child)
-				continue
-			}
-			if strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "secret") {
+			case lower == "manifest_json", lower == "continue", strings.Contains(lower, "token"), strings.Contains(lower, "password"), strings.Contains(lower, "secret"):
 				typed[key] = "[REDACTED]"
-				continue
+			default:
+				redactValue(child)
 			}
-			redactValue(child, policy)
 		}
 	case []any:
 		for _, child := range typed {
-			redactValue(child, policy)
+			redactValue(child)
 		}
 	}
 }
@@ -188,20 +156,9 @@ func summarizeParameters(value any) any {
 	if !ok {
 		return "[REDACTED]"
 	}
-	names := make([]string, 0, len(parameters))
-	for name := range parameters {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(parameters))
 	return map[string]any{
 		"count": len(names),
 		"names": names,
 	}
-}
-
-func truncate(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }

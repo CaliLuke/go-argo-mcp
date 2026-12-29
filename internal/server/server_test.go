@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	loomotel "github.com/CaliLuke/loom/observability/otel"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -20,10 +19,10 @@ import (
 type countingTelemetry struct{ shutdowns atomic.Int32 }
 
 func (*countingTelemetry) IsEnabled() bool { return false }
-func (*countingTelemetry) HTTPMiddleware(string, loomotel.HTTPMetricMode) func(http.Handler) http.Handler {
+func (*countingTelemetry) HTTPMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler { return next }
 }
-func (*countingTelemetry) WrapHTTPClient(client *http.Client, _ string, _ loomotel.HTTPMetricMode) *http.Client {
+func (*countingTelemetry) WrapArgoClient(client *http.Client) *http.Client {
 	return client
 }
 func (*countingTelemetry) Emit(context.Context, string, string, ...attribute.KeyValue) {}

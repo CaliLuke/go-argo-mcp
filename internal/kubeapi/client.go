@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	loom "github.com/CaliLuke/loom/pkg"
+
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 )
 
@@ -144,6 +146,9 @@ func (c *Client) Diagnose(ctx context.Context, namespace, name, workflowUID, pod
 		if len(page.Items) > limit {
 			return nil, responseError(errors.New("kubernetes returned more pods than requested"))
 		}
+		if continueToken != "" && page.Metadata.Continue == continueToken {
+			return nil, responseError(errors.New("kubernetes repeated pod continuation token"))
+		}
 		pods, next = page.Items, page.Metadata.Continue
 	}
 
@@ -209,8 +214,7 @@ func (c *Client) events(ctx context.Context, namespace, uid string) ([]*genargo.
 		if event.Metadata.Namespace != namespace || event.InvolvedObject.Namespace != namespace || event.InvolvedObject.UID != uid {
 			continue
 		}
-		message, clipped := truncate(event.Message, 4096)
-		fieldsTruncated = fieldsTruncated || clipped
+		message := clippedString(event.Message, 4096, &fieldsTruncated)
 		out = append(out, &genargo.PodDiagnosticEvent{Type: clippedString(event.Type, 256, &fieldsTruncated), Reason: clippedString(event.Reason, 256, &fieldsTruncated), Message: message, Count: event.Count, FirstTimestamp: clippedString(event.FirstTimestamp, 256, &fieldsTruncated), LastTimestamp: clippedString(event.LastTimestamp, 256, &fieldsTruncated)})
 	}
 	return out, page.Metadata.Continue != "", fieldsTruncated, nil
@@ -248,7 +252,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, target 
 	if len(body) > maxResponseBytes {
 		return responseError(errors.New("kubernetes response exceeds 4 MiB"))
 	}
-	if err := json.Unmarshal(body, target); err != nil {
+	if !utf8.Valid(body) || json.Unmarshal(body, target) != nil {
 		return responseError(errors.New("kubernetes returned malformed JSON"))
 	}
 	return nil
@@ -266,6 +270,7 @@ func statusError(status int) error {
 		return responseError(errors.New("kubernetes rejected the request"))
 	}
 }
+
 func responseError(err error) error { return genargo.MakeKubernetesResponseError(err) }
 func mainRequestError(parent context.Context, err error) error {
 	if parent.Err() != nil {
@@ -276,8 +281,10 @@ func mainRequestError(parent context.Context, err error) error {
 	}
 	return err
 }
+
 func eventErrorMessage(err error) string {
-	if strings.Contains(err.Error(), "kubernetes_access_denied") || strings.Contains(strings.ToLower(err.Error()), "denied") {
+	var named loom.LoomErrorNamer
+	if errors.As(err, &named) && named.LoomErrorName() == "kubernetes_access_denied" {
 		return "Kubernetes denied access to pod events; check events RBAC."
 	}
 	return "Kubernetes pod events are unavailable; check connectivity and retry."
@@ -356,17 +363,17 @@ func ownedByWorkflow(refs []ownerReference, uid string) bool {
 	}
 	return false
 }
+
 func projectPod(item pod) *genargo.WorkflowPodDiagnostic {
 	truncated := false
-	out := &genargo.WorkflowPodDiagnostic{Name: clippedString(item.Metadata.Name, 256, &truncated), UID: clippedString(item.Metadata.UID, 256, &truncated), Phase: clippedString(item.Status.Phase, 256, &truncated), NodeName: clippedString(item.Spec.NodeName, 256, &truncated), Conditions: []*genargo.PodCondition{}, InitContainers: []*genargo.ContainerDiagnostic{}, Containers: []*genargo.ContainerDiagnostic{}, Events: []*genargo.PodDiagnosticEvent{}}
+	out := &genargo.WorkflowPodDiagnostic{Name: clippedString(item.Metadata.Name, 256, &truncated), UID: clippedString(item.Metadata.UID, 256, &truncated), Phase: clippedString(item.Status.Phase, 256, &truncated), NodeName: clippedString(item.Spec.NodeName, 256, &truncated), Conditions: []*genargo.PodCondition{}, Events: []*genargo.PodDiagnosticEvent{}}
 	conditions := item.Status.Conditions
 	if len(conditions) > 50 {
 		conditions = conditions[:50]
 		truncated = true
 	}
 	for _, value := range conditions {
-		message, cut := truncate(value.Message, 4096)
-		truncated = truncated || cut
+		message := clippedString(value.Message, 4096, &truncated)
 		out.Conditions = append(out.Conditions, &genargo.PodCondition{Type: clippedString(value.Type, 256, &truncated), Status: clippedString(value.Status, 256, &truncated), Reason: clippedString(value.Reason, 256, &truncated), Message: message})
 	}
 	out.InitContainers = projectContainers(item.Status.InitContainerStatuses, &truncated)
@@ -374,6 +381,7 @@ func projectPod(item pod) *genargo.WorkflowPodDiagnostic {
 	out.Truncated = truncated
 	return out
 }
+
 func projectContainers(values []containerStatus, truncated *bool) []*genargo.ContainerDiagnostic {
 	if len(values) > 50 {
 		values = values[:50]
@@ -385,46 +393,46 @@ func projectContainers(values []containerStatus, truncated *bool) []*genargo.Con
 	}
 	return out
 }
+
 func projectState(value containerStates, truncated *bool) *genargo.ContainerState {
-	out := &genargo.ContainerState{Status: "unknown", Reason: "", Message: ""}
+	out := &genargo.ContainerState{Status: "unknown"}
 	if value.Waiting != nil {
 		out.Status = "waiting"
 		out.Reason = clippedString(value.Waiting.Reason, 256, truncated)
 		out.Message = clippedString(value.Waiting.Message, 4096, truncated)
 	} else if value.Running != nil {
 		out.Status = "running"
-		if value.Running.StartedAt != "" {
-			out.StartedAt = &value.Running.StartedAt
-		}
+		out.StartedAt = optionalTimestamp(value.Running.StartedAt, truncated)
 	} else if value.Terminated != nil {
 		out.Status = "terminated"
 		out.Reason = clippedString(value.Terminated.Reason, 256, truncated)
 		out.Message = clippedString(value.Terminated.Message, 4096, truncated)
 		out.ExitCode = &value.Terminated.ExitCode
-		if value.Terminated.StartedAt != "" {
-			out.StartedAt = &value.Terminated.StartedAt
-		}
-		if value.Terminated.FinishedAt != "" {
-			out.FinishedAt = &value.Terminated.FinishedAt
-		}
+		out.StartedAt = optionalTimestamp(value.Terminated.StartedAt, truncated)
+		out.FinishedAt = optionalTimestamp(value.Terminated.FinishedAt, truncated)
 	}
 	return out
 }
+
+func optionalTimestamp(value string, truncated *bool) *string {
+	if value == "" {
+		return nil
+	}
+	clipped := clippedString(value, 256, truncated)
+	return &clipped
+}
+
 func clippedString(value string, max int, clipped *bool) string {
-	out, cut := truncate(value, max)
-	*clipped = *clipped || cut
-	return out
-}
-func truncate(value string, max int) (string, bool) {
 	if len(value) <= max {
-		return value, false
+		return value
 	}
-	value = value[:max]
-	for !utf8.ValidString(value) {
-		value = value[:len(value)-1]
+	*clipped = true
+	for max > 0 && !utf8.RuneStart(value[max]) {
+		max--
 	}
-	return value, true
+	return value[:max]
 }
+
 func validateSegment(value string) error {
 	if value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\") || strings.Contains(strings.ToLower(value), "%2f") || strings.Contains(strings.ToLower(value), "%5c") {
 		return errors.New("invalid Kubernetes path segment")

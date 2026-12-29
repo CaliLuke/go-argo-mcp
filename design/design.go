@@ -20,19 +20,12 @@ var WorkflowSummary = Type("WorkflowSummary", func() {
 })
 
 var WorkflowDetailResult = Type("WorkflowDetailResult", func() {
-	Attribute("name", String, "Workflow name")
-	Attribute("namespace", String, "Kubernetes namespace")
-	Attribute("status", String, "Current workflow phase")
-	Attribute("progress", String, "Completed nodes over total nodes")
-	Attribute("started_at", String, "RFC3339 start timestamp")
-	Attribute("finished_at", String, "RFC3339 finish timestamp")
-	Attribute("duration", String, "Elapsed workflow duration")
+	Extend(WorkflowSummary)
 	Attribute("message", String, "Status message reported by Argo")
 	Attribute("labels", MapOf(String, String), "Workflow labels")
 	Attribute("annotations", MapOf(String, String), "Workflow annotations")
 	Attribute("parameters", MapOf(String, String), "Workflow input parameters")
 	Attribute("outputs", MapOf(String, String), "Workflow output parameters")
-	Required("name", "namespace", "status")
 })
 
 var WorkflowLogsResult = Type("WorkflowLogsResult", func() {
@@ -78,13 +71,17 @@ var ActionResult = Type("ActionResult", func() {
 	Required("status", "message")
 })
 
-var CronWorkflowSummary = Type("CronWorkflowSummary", func() {
+func cronWorkflowFields() {
 	Attribute("name", String, "CronWorkflow name")
 	Attribute("namespace", String, "Kubernetes namespace")
 	Attribute("schedule", String, "Legacy single schedule, when configured")
 	Attribute("schedules", ArrayOf(String), "All configured CronWorkflow schedules")
 	Attribute("timezone", String, "IANA timezone for the schedules")
 	Attribute("suspended", Boolean, "Whether Argo scheduling is suspended")
+}
+
+var CronWorkflowSummary = Type("CronWorkflowSummary", func() {
+	cronWorkflowFields()
 	Required("name", "namespace")
 })
 
@@ -100,12 +97,7 @@ var ListCronWorkflowsResult = Type("ListCronWorkflowsResult", func() {
 })
 
 var CronWorkflowDetailResult = Type("CronWorkflowDetailResult", func() {
-	Attribute("name", String, "CronWorkflow name")
-	Attribute("namespace", String, "Kubernetes namespace")
-	Attribute("schedule", String, "Legacy single schedule, when configured")
-	Attribute("schedules", ArrayOf(String), "All configured CronWorkflow schedules")
-	Attribute("timezone", String, "IANA timezone for the schedules")
-	Attribute("suspended", Boolean, "Whether Argo scheduling is suspended")
+	cronWorkflowFields()
 	Attribute("last_scheduled_time", String, "RFC3339 time Argo last scheduled a workflow")
 	Attribute("next_scheduled_time", String, "Next nominal run from the configured schedules; conditions may prevent execution")
 	Attribute("source", String, "Data source; always argo for live results")
@@ -151,12 +143,10 @@ var ListWorkflowTemplatesResult = Type("ListWorkflowTemplatesResult", func() {
 })
 
 var WorkflowTemplateDetailResult = Type("WorkflowTemplateDetailResult", func() {
-	Attribute("name", String, "WorkflowTemplate name")
-	Attribute("namespace", String, "Kubernetes namespace")
-	Attribute("entrypoint", String, "Default template entrypoint")
+	Extend(TemplateSummary)
 	Attribute("template_names", ArrayOf(String), "Template definitions available in this resource")
 	Attribute("source", String, "Data source; always argo for live results")
-	Required("name", "source")
+	Required("source")
 })
 
 var ClusterWorkflowTemplateSummary = Type("ClusterWorkflowTemplateSummary", func() {
@@ -176,11 +166,10 @@ var ListClusterWorkflowTemplatesResult = Type("ListClusterWorkflowTemplatesResul
 })
 
 var ClusterWorkflowTemplateDetailResult = Type("ClusterWorkflowTemplateDetailResult", func() {
-	Attribute("name", String, "ClusterWorkflowTemplate name")
-	Attribute("entrypoint", String, "Default template entrypoint")
+	Extend(ClusterWorkflowTemplateSummary)
 	Attribute("template_names", ArrayOf(String), "Template definitions available in this resource")
 	Attribute("source", String, "Data source; always argo for live results")
-	Required("name", "source")
+	Required("source")
 })
 
 var WorkflowNodeSummary = Type("WorkflowNodeSummary", func() {
@@ -252,19 +241,14 @@ var ListArchivedWorkflowsResult = Type("ListArchivedWorkflowsResult", func() {
 })
 
 var ArchivedWorkflowDetailResult = Type("ArchivedWorkflowDetailResult", func() {
-	Attribute("uid", String, "Archive UID")
-	Attribute("name", String, "Workflow name")
-	Attribute("namespace", String, "Kubernetes namespace")
-	Attribute("status", String, "Workflow phase")
-	Attribute("started_at", String, "RFC3339 start timestamp")
-	Attribute("finished_at", String, "RFC3339 finish timestamp")
+	Extend(ArchivedWorkflowSummary)
 	Attribute("message", String, "Diagnostic message")
 	Attribute("labels", MapOf(String, String), "Selected labels")
 	Attribute("annotations", MapOf(String, String), "Selected annotations")
 	Attribute("parameters", MapOf(String, String), "Selected input parameters")
 	Attribute("outputs", MapOf(String, String), "Selected output parameters")
 	Attribute("truncated", Boolean, "Whether fields were shortened or entries omitted")
-	Required("uid", "name", "namespace", "status", "labels", "annotations", "parameters", "outputs", "truncated")
+	Required("labels", "annotations", "parameters", "outputs", "truncated")
 })
 
 var WorkflowArtifactSummary = Type("WorkflowArtifactSummary", func() {
@@ -426,28 +410,49 @@ var CreatedWorkflowResult = Type("CreatedWorkflowResult", func() {
 	Required("status", "message", "workflow")
 })
 
-var readAnnotations = func() {
+func collectionPage(description string) {
+	Attribute("limit", Int, description, func() {
+		Default(50)
+		Minimum(1)
+		Maximum(200)
+	})
+	Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
+}
+
+func namespaceInput() {
+	Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+}
+
+func remedy(code, message, hint string) {
+	Remedy(func() {
+		RemedyCode(code)
+		SafeMessage(message)
+		RetryHint(hint)
+	})
+}
+
+func readAnnotations() {
 	Meta("mcp:annotation:readOnlyHint", "true")
 	Meta("mcp:annotation:destructiveHint", "false")
 }
 
-var mutationAnnotations = func() {
+func mutationAnnotations() {
 	Meta("mcp:annotation:readOnlyHint", "false")
 	Meta("mcp:annotation:destructiveHint", "false")
 	Meta("mcp:annotation:idempotentHint", "false")
 }
 
-var destructiveAnnotations = func() {
+func destructiveAnnotations() {
 	Meta("mcp:annotation:readOnlyHint", "false")
 	Meta("mcp:annotation:destructiveHint", "true")
 }
 
-var namespacedWorkflowReadPayload = func() {
-	Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+func namespacedWorkflowReadPayload() {
+	namespaceInput()
 	Attribute("name", String, "Exact workflow name")
 }
 
-var namespacedWorkflowReadMethod = func(methodName, description string, payloadExtras func(), result any, toolName, toolDescription string) {
+func namespacedWorkflowReadMethod(methodName, description string, payloadExtras func(), result any, toolName, toolDescription string) {
 	Method(methodName, func() {
 		Description(description)
 		readAnnotations()
@@ -470,104 +475,76 @@ var _ = Service("argo", func() {
 	Description("MCP service for Argo Workflows operations.")
 
 	Error("configuration_error", func() {
-		Remedy(func() {
-			RemedyCode("argo.configure")
-			SafeMessage("Argo API is not configured.")
-			RetryHint("Set ARGO_BASE_URL and authentication environment variables, then retry.")
-		})
+		remedy("argo.configure",
+			"Argo API is not configured.",
+			"Set ARGO_BASE_URL and authentication environment variables, then retry.")
 	})
 	Error("argo_api_error", func() {
 		Temporary()
-		Remedy(func() {
-			RemedyCode("argo.api.retry")
-			SafeMessage("The Argo API request failed.")
-			RetryHint("Verify Argo connectivity and credentials, then retry.")
-		})
+		remedy("argo.api.retry",
+			"The Argo API request failed.",
+			"Verify Argo connectivity and credentials, then retry.")
 	})
 	Error("argo_not_found", func() {
-		Remedy(func() {
-			RemedyCode("argo.resource.not_found")
-			SafeMessage("The requested Argo resource was not found.")
-			RetryHint("Check the resource name and namespace, then retry.")
-		})
+		remedy("argo.resource.not_found",
+			"The requested Argo resource was not found.",
+			"Check the resource name and namespace, then retry.")
 	})
 	Error("argo_access_denied", func() {
-		Remedy(func() {
-			RemedyCode("argo.access.denied")
-			SafeMessage("Argo denied access to the requested resource.")
-			RetryHint("Check Argo credentials and RBAC permissions.")
-		})
+		remedy("argo.access.denied",
+			"Argo denied access to the requested resource.",
+			"Check Argo credentials and RBAC permissions.")
 	})
 	Error("argo_request_rejected", func() {
-		Remedy(func() {
-			RemedyCode("argo.request.rejected")
-			SafeMessage("Argo rejected the request.")
-			RetryHint("Check the tool inputs and current resource state.")
-		})
+		remedy("argo.request.rejected",
+			"Argo rejected the request.",
+			"Check the tool inputs and current resource state.")
 	})
 	Error("invalid_input", func() {
-		Remedy(func() {
-			RemedyCode("argo.input.invalid")
-			SafeMessage("The tool input is invalid.")
-			RetryHint("Correct the named input and retry. No Argo request was made for local validation failures.")
-		})
+		remedy("argo.input.invalid",
+			"The tool input is invalid.",
+			"Correct the named input and retry. No Argo request was made for local validation failures.")
 	})
 	Error("invalid_state", func() {
-		Remedy(func() {
-			RemedyCode("argo.state.invalid")
-			SafeMessage("The Argo resource is not in a state that permits this action.")
-			RetryHint("Inspect the current workflow state before deciding whether to retry.")
-		})
+		remedy("argo.state.invalid",
+			"The Argo resource is not in a state that permits this action.",
+			"Inspect the current workflow state before deciding whether to retry.")
 	})
 	Error("namespace_denied", func() {
-		Remedy(func() {
-			RemedyCode("argo.namespace.denied")
-			SafeMessage("Access to this namespace is denied.")
-			RetryHint("Use an allowed namespace or update the namespace policy.")
-		})
+		remedy("argo.namespace.denied",
+			"Access to this namespace is denied.",
+			"Use an allowed namespace or update the namespace policy.")
 	})
 	Error("confirmation_invalid", func() {
-		Remedy(func() {
-			RemedyCode("argo.confirmation.refresh")
-			SafeMessage("The confirmation token is missing, expired, already used, or scoped to another action.")
-			RetryHint("Run the destructive tool in dry-run mode to obtain a fresh token, then retry once.")
-		})
+		remedy("argo.confirmation.refresh",
+			"The confirmation token is missing, expired, already used, or scoped to another action.",
+			"Run the destructive tool in dry-run mode to obtain a fresh token, then retry once.")
 	})
 	Error("kubernetes_configuration_error", func() {
-		Remedy(func() {
-			RemedyCode("kubernetes.configure")
-			SafeMessage("Kubernetes diagnostics are not configured.")
-			RetryHint("Set KUBERNETES_API_URL and Kubernetes credentials, then retry.")
-		})
+		remedy("kubernetes.configure",
+			"Kubernetes diagnostics are not configured.",
+			"Set KUBERNETES_API_URL and Kubernetes credentials, then retry.")
 	})
 	Error("kubernetes_access_denied", func() {
-		Remedy(func() {
-			RemedyCode("kubernetes.access.denied")
-			SafeMessage("Kubernetes denied access to the requested resource.")
-			RetryHint("Check the Kubernetes token and pods/events RBAC permissions.")
-		})
+		remedy("kubernetes.access.denied",
+			"Kubernetes denied access to the requested resource.",
+			"Check the Kubernetes token and pods/events RBAC permissions.")
 	})
 	Error("kubernetes_not_found", func() {
-		Remedy(func() {
-			RemedyCode("kubernetes.resource.not_found")
-			SafeMessage("The requested Kubernetes resource was not found.")
-			RetryHint("Rediscover the current pod and retry.")
-		})
+		remedy("kubernetes.resource.not_found",
+			"The requested Kubernetes resource was not found.",
+			"Rediscover the current pod and retry.")
 	})
 	Error("kubernetes_api_error", func() {
 		Temporary()
-		Remedy(func() {
-			RemedyCode("kubernetes.api.retry")
-			SafeMessage("The Kubernetes API request failed.")
-			RetryHint("Check Kubernetes connectivity and retry.")
-		})
+		remedy("kubernetes.api.retry",
+			"The Kubernetes API request failed.",
+			"Check Kubernetes connectivity and retry.")
 	})
 	Error("kubernetes_response_error", func() {
-		Remedy(func() {
-			RemedyCode("kubernetes.response.invalid")
-			SafeMessage("Kubernetes returned an invalid or unsupported response.")
-			RetryHint("Check the inputs and Kubernetes server compatibility.")
-		})
+		remedy("kubernetes.response.invalid",
+			"Kubernetes returned an invalid or unsupported response.",
+			"Check the inputs and Kubernetes server compatibility.")
 	})
 
 	MCP("go-argo-mcp", version.MCPVersion)
@@ -576,18 +553,13 @@ var _ = Service("argo", func() {
 		Description("List workflows in a namespace with optional phase, Kubernetes label selector, and literal name prefix filters.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("status", String, "Optional workflow status filter", func() {
 				Enum("Running", "Succeeded", "Failed", "Pending", "Error")
 			})
 			Attribute("label_selector", String, "Optional Kubernetes label selector, combined with status")
 			Attribute("name_prefix", String, "Optional case-sensitive literal workflow name prefix")
-			Attribute("limit", Int, "Maximum number of workflows to return; defaults to 50 when omitted", func() {
-				Default(50)
-				Minimum(1)
-				Maximum(200)
-			})
-			Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
+			collectionPage("Maximum number of workflows to return; defaults to 50 when omitted")
 		})
 		Result(ListWorkflowsResult)
 		Tool("list_workflows", "List workflows in one Kubernetes namespace, optionally filtered by phase, labels, and name prefix")
@@ -597,7 +569,7 @@ var _ = Service("argo", func() {
 		Description("Get detailed information about a specific workflow.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name; use list_workflows to discover names")
 			Required("name")
 		})
@@ -609,7 +581,7 @@ var _ = Service("argo", func() {
 		Description("Get workflow logs, optionally filtered by pod and a case-insensitive search term.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("workflow_name", String, "Exact workflow name; use list_workflows to discover names")
 			Attribute("pod_name", String, "Optional exact pod name; omit to collect logs across workflow pods")
 			Attribute("container", String, "Container name; defaults to main", func() { Default("main") })
@@ -633,7 +605,7 @@ var _ = Service("argo", func() {
 		Description("Preview or terminate a running workflow when destructive operations are enabled.")
 		destructiveAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("reason", String, "Operator-visible reason for termination and part of confirmation scope")
 			Attribute("dry_run", Boolean, "Preview mode; defaults to true and does not call Argo")
@@ -648,7 +620,7 @@ var _ = Service("argo", func() {
 		Description("Preview or retry a workflow when mutation and destructive operations are enabled.")
 		destructiveAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("restart_successful", Boolean, "Also restart successful steps; defaults to false")
 			Attribute("dry_run", Boolean, "Preview mode; defaults to true and does not call Argo")
@@ -663,14 +635,9 @@ var _ = Service("argo", func() {
 		Description("List CronWorkflows in one namespace.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("suspended", Boolean, "Optional suspension-state filter")
-			Attribute("limit", Int, "Maximum number of CronWorkflows to return; defaults to 50 when omitted", func() {
-				Default(50)
-				Minimum(1)
-				Maximum(200)
-			})
-			Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
+			collectionPage("Maximum number of CronWorkflows to return; defaults to 50 when omitted")
 		})
 		Result(ListCronWorkflowsResult)
 		Tool("list_cron_workflows", "List CronWorkflows in one Kubernetes namespace")
@@ -680,7 +647,7 @@ var _ = Service("argo", func() {
 		Description("Get CronWorkflow schedule configuration and scheduling timestamps.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact CronWorkflow name; use list_cron_workflows to discover names")
 			Required("name")
 		})
@@ -692,7 +659,7 @@ var _ = Service("argo", func() {
 		Description("Get recent workflows created by an existing CronWorkflow.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact CronWorkflow name; use list_cron_workflows to discover names")
 			Attribute("limit", Int, "Maximum history entries to return; defaults to 10 when omitted", func() {
 				Default(10)
@@ -710,7 +677,7 @@ var _ = Service("argo", func() {
 		Description("Suspend or resume a CronWorkflow when mutation operations are enabled.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact CronWorkflow name")
 			Attribute("suspend", Boolean, "True to suspend scheduling; false to resume scheduling")
 			Required("name", "suspend")
@@ -723,14 +690,9 @@ var _ = Service("argo", func() {
 		Description("List WorkflowTemplates in one namespace.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("label_selector", String, "Optional Kubernetes label selector")
-			Attribute("limit", Int, "Maximum number of WorkflowTemplates to return; defaults to 50 when omitted", func() {
-				Default(50)
-				Minimum(1)
-				Maximum(200)
-			})
-			Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
+			collectionPage("Maximum number of WorkflowTemplates to return; defaults to 50 when omitted")
 		})
 		Result(ListWorkflowTemplatesResult)
 		Tool("list_workflow_templates", "List WorkflowTemplates in one Kubernetes namespace")
@@ -740,7 +702,7 @@ var _ = Service("argo", func() {
 		Description("Get one WorkflowTemplate's entrypoint and template names.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to the server's ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact WorkflowTemplate name; use list_workflow_templates to discover names")
 			Required("name")
 		})
@@ -753,12 +715,7 @@ var _ = Service("argo", func() {
 		readAnnotations()
 		Payload(func() {
 			Attribute("label_selector", String, "Optional Kubernetes label selector")
-			Attribute("limit", Int, "Maximum number of ClusterWorkflowTemplates to return; defaults to 50 when omitted", func() {
-				Default(50)
-				Minimum(1)
-				Maximum(200)
-			})
-			Attribute("continue", String, "Opaque continuation token returned by a previous call; replay with the same filters and limit")
+			collectionPage("Maximum number of ClusterWorkflowTemplates to return; defaults to 50 when omitted")
 		})
 		Result(ListClusterWorkflowTemplatesResult)
 		Tool("list_cluster_workflow_templates", "List ClusterWorkflowTemplates (cluster-scoped)")
@@ -779,7 +736,7 @@ var _ = Service("argo", func() {
 		Description("Get a bounded page of nodes from one hydrated workflow.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("phase", String, "Optional exact node phase")
 			Attribute("node_id", String, "Optional exact node ID")
@@ -808,7 +765,7 @@ var _ = Service("argo", func() {
 		Description("List archived workflows in one authorized namespace.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("label_selector", String, "Optional Kubernetes label selector")
 			Attribute("name_prefix", String, "Optional workflow name prefix")
 			Attribute("limit", Int, "Maximum archived workflows; defaults to 50", func() { Default(50); Minimum(1); Maximum(200) })
@@ -822,7 +779,7 @@ var _ = Service("argo", func() {
 		Description("Get compact details for one archived workflow in an authorized namespace.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("uid", String, "Archive UID")
 			Required("uid")
 		})
@@ -834,7 +791,7 @@ var _ = Service("argo", func() {
 		Description("Get bounded artifact metadata and safe Argo download links; use read_workflow_artifact for bounded text content.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("node_id", String, "Optional exact node ID")
 			Attribute("archive_uid", String, "Archive UID; omit for live workflow data")
@@ -850,7 +807,7 @@ var _ = Service("argo", func() {
 		Description("Read a bounded UTF-8 chunk from an artifact declared by one workflow node.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("node_id", String, "Exact workflow node ID")
 			Attribute("artifact_name", String, "Exact declared artifact name")
@@ -884,7 +841,7 @@ var _ = Service("argo", func() {
 		Description("Get bounded Kubernetes pod state and events for a live workflow.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Attribute("pod_name", String, "Optional exact pod name")
 			Attribute("limit", Int, "Maximum pods", func() { Default(20); Minimum(1); Maximum(50) })
@@ -919,7 +876,7 @@ var _ = Service("argo", func() {
 		Description("Validate a complete opaque Workflow manifest with Argo without creating it.")
 		readAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("manifest_json", String, "Complete Workflow JSON object, maximum 256 KiB", func() { MaxLength(262144) })
 			Required("manifest_json")
 		})
@@ -944,7 +901,7 @@ var _ = Service("argo", func() {
 		Description("Submit a WorkflowTemplate or ClusterWorkflowTemplate as a new workflow.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("template_name", String, "Source template name")
 			Attribute("cluster_scope", Boolean, "Submit a ClusterWorkflowTemplate; defaults to false", func() { Default(false) })
 			Attribute("parameters", MapOf(String, String), "Parameter overrides")
@@ -958,7 +915,7 @@ var _ = Service("argo", func() {
 		Description("Suspend a workflow.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Required("name")
 		})
@@ -970,7 +927,7 @@ var _ = Service("argo", func() {
 		Description("Resume a whole suspended workflow.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
 			Required("name")
 		})
@@ -982,7 +939,7 @@ var _ = Service("argo", func() {
 		Description("Resubmit a workflow as a new workflow.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "Source workflow name")
 			Attribute("memoized", Boolean, "Reuse successful outputs; defaults to false", func() { Default(false) })
 			Attribute("parameters", MapOf(String, String), "Parameter overrides")
@@ -996,7 +953,7 @@ var _ = Service("argo", func() {
 		Description("Trigger a CronWorkflow immediately as a new workflow.")
 		mutationAnnotations()
 		Payload(func() {
-			Attribute("namespace", String, "Kubernetes namespace; defaults to ARGO_NAMESPACE")
+			namespaceInput()
 			Attribute("name", String, "CronWorkflow name")
 			Attribute("parameters", MapOf(String, String), "Parameter overrides")
 			Required("name")

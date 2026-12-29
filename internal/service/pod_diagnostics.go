@@ -3,23 +3,19 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
 
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
+	"github.com/CaliLuke/go-argo-mcp/internal/argoapi"
 )
 
 func (s *ArgoService) GetWorkflowPodDiagnostics(ctx context.Context, payload *genargo.GetWorkflowPodDiagnosticsPayload) (*genargo.WorkflowPodDiagnosticsResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, invalidInput("name is required")
-	}
 	podName, token := pointerValue(payload.PodName), pointerValue(payload.Continue)
-	if !safeReadSegment(namespace) || !safeReadSegment(name) || podName != "" && !safeReadSegment(podName) {
-		return nil, invalidInput("namespace, name, and pod_name must be safe path segments")
+	if podName != "" && !argoapi.ValidPodName(podName) {
+		return nil, invalidInput("pod_name must be an exact Kubernetes pod name")
 	}
 	limit := payload.Limit
 	if limit == 0 {
@@ -36,7 +32,7 @@ func (s *ArgoService) GetWorkflowPodDiagnostics(ctx context.Context, payload *ge
 	}
 	wf, err := s.lookupWorkflowData(ctx, namespace, name, "")
 	if err != nil {
-		return nil, mapArgoError(err, argoTarget{action: "get", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
+		return nil, mapNewArgoError(err, argoTarget{action: "get", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
 	}
 	if wf.UID == "" {
 		return nil, genargo.MakeKubernetesResponseError(errors.New("workflow UID is missing"))

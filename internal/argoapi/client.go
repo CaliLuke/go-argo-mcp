@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -27,6 +29,7 @@ type Config struct {
 	TLSServerName      string
 	RequestTimeout     time.Duration
 	HTTPClient         *http.Client
+	WrapHTTPClient     func(*http.Client) *http.Client
 }
 
 type WorkflowSummary struct {
@@ -45,11 +48,6 @@ type WorkflowDetail struct {
 	Annotations map[string]string
 	Parameters  map[string]string
 	Outputs     map[string]string
-}
-
-type WorkflowLogEntry struct {
-	PodName string
-	Content string
 }
 
 type CronWorkflowSummary struct {
@@ -115,6 +113,8 @@ type Client struct {
 	password string
 }
 
+var ErrWorkflowIdentityMismatch = errors.New("workflow identity mismatch")
+
 type HTTPError struct {
 	StatusCode int
 	Endpoint   string
@@ -137,35 +137,32 @@ func New(config Config) *Client {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	baseClient := config.HTTPClient
-	if baseClient == nil {
-		baseClient = &http.Client{}
+	client := &http.Client{}
+	if config.HTTPClient != nil {
+		*client = *config.HTTPClient
 	}
-	clientCopy := *baseClient
-	if clientCopy.Transport == nil {
-		clientCopy.Transport = http.DefaultTransport
+	if client.Transport == nil {
+		client.Transport = http.DefaultTransport
 	}
-	if transport, ok := clientCopy.Transport.(*http.Transport); ok {
+	if transport, ok := client.Transport.(*http.Transport); ok {
 		cloned := transport.Clone()
 		if config.InsecureSkipVerify || config.TLSServerName != "" {
-			tlsConfig := &tls.Config{
-				InsecureSkipVerify: config.InsecureSkipVerify,
-				ServerName:         config.TLSServerName,
+			if cloned.TLSClientConfig == nil {
+				cloned.TLSClientConfig = &tls.Config{}
 			}
-			if cloned.TLSClientConfig != nil {
-				tlsConfig = cloned.TLSClientConfig.Clone()
-				tlsConfig.InsecureSkipVerify = config.InsecureSkipVerify
-				tlsConfig.ServerName = config.TLSServerName
-			}
-			cloned.TLSClientConfig = tlsConfig
+			cloned.TLSClientConfig.InsecureSkipVerify = config.InsecureSkipVerify
+			cloned.TLSClientConfig.ServerName = config.TLSServerName
 		}
-		clientCopy.Transport = cloned
+		client.Transport = cloned
 	}
-	clientCopy.Timeout = timeout
-	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Timeout = timeout
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if config.WrapHTTPClient != nil {
+		client = config.WrapHTTPClient(client)
+	}
 	return &Client{
 		baseURL:  strings.TrimRight(config.BaseURL, "/"),
-		http:     &clientCopy,
+		http:     client,
 		token:    config.Token,
 		username: config.Username,
 		password: config.Password,
@@ -176,16 +173,23 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.baseURL != ""
 }
 
-func (c *Client) ListWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string) (Page[WorkflowSummary], error) {
-	return c.listWorkflows(ctx, namespace, filters, limit, continueToken, defaultCollectionLimit)
+func (c *Client) endpoint(segments ...string) string {
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return c.baseURL + "/api/v1/" + strings.Join(segments, "/")
 }
 
-func (c *Client) listWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string, defaultLimit int) (Page[WorkflowSummary], error) {
-	limit, err := boundedLimit(limit, defaultLimit)
+func (c *Client) ListWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string) (Page[WorkflowSummary], error) {
+	limit, err := boundedLimit(limit, defaultCollectionLimit)
 	if err != nil {
 		return Page[WorkflowSummary]{}, err
 	}
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace)
+	return c.listWorkflows(ctx, namespace, filters, limit, continueToken)
+}
+
+func (c *Client) listWorkflows(ctx context.Context, namespace string, filters WorkflowFilters, limit int, continueToken string) (Page[WorkflowSummary], error) {
+	endpoint := c.endpoint("workflows", namespace)
 	// Some Argo versions' default has-more check only consults archived rows.
 	// Request remaining counts to preserve live-workflow cursors.
 	query := map[string]string{"listOptions.fieldSelector": "ext.showRemainingItemCount=true"}
@@ -199,18 +203,15 @@ func (c *Client) listWorkflows(ctx context.Context, namespace string, filters Wo
 	if selector != "" {
 		query["listOptions.labelSelector"] = selector
 	}
-	return scanPages(ctx, limit, continueToken, "workflow list", func(ctx context.Context, pageSize int, cursor string) ([]models.Workflow, string, error) {
-		var resp models.WorkflowList
-		return fetchListPage(ctx, c, endpoint, query, pageSize, cursor, &resp, func() ([]models.Workflow, string) {
-			return resp.Items, resp.Metadata.Continue
+	return scanPages(ctx, c, endpoint, query, limit, continueToken, "workflow list",
+		func(resp models.WorkflowList) ([]models.Workflow, string) { return resp.Items, resp.Metadata.Continue },
+		func(item models.Workflow) (WorkflowSummary, bool) {
+			if !inNamespace(item.Metadata, namespace) || !strings.HasPrefix(item.Metadata.Name, filters.NamePrefix) {
+				return WorkflowSummary{}, false
+			}
+			summary := workflowSummaryFromModel(item)
+			return summary, filters.Status == "" || strings.EqualFold(summary.Status, filters.Status)
 		})
-	}, func(item models.Workflow) (WorkflowSummary, bool) {
-		summary := workflowSummaryFromModel(item)
-		if summary.Name == "" || !strings.HasPrefix(summary.Name, filters.NamePrefix) || filters.Status != "" && !strings.EqualFold(summary.Status, filters.Status) {
-			return WorkflowSummary{}, false
-		}
-		return summary, true
-	})
 }
 
 func canonicalWorkflowPhase(status string) string {
@@ -223,28 +224,43 @@ func canonicalWorkflowPhase(status string) string {
 }
 
 func (c *Client) GetWorkflow(ctx context.Context, namespace, name string) (*WorkflowDetail, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
-	var resp models.Workflow
-	err := c.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &resp)
+	resp, err := c.getWorkflow(ctx, namespace, name)
 	if err != nil {
 		return nil, err
 	}
-	summary := workflowSummaryFromModel(resp)
-	if summary.Name == "" {
-		return nil, fmt.Errorf("workflow metadata missing name for %s/%s", namespace, name)
+	detail := workflowDetailFromModel(resp)
+	return &detail, nil
+}
+
+func (c *Client) getWorkflow(ctx context.Context, namespace, name string) (models.Workflow, error) {
+	var resp models.Workflow
+	if err := c.doJSON(ctx, http.MethodGet, c.endpoint("workflows", namespace, name), nil, nil, &resp); err != nil {
+		return models.Workflow{}, err
 	}
-	return &WorkflowDetail{
-		Summary:     summary,
+	if resp.Metadata.Name != name || !inNamespace(resp.Metadata, namespace) {
+		return models.Workflow{}, ErrWorkflowIdentityMismatch
+	}
+	return resp, nil
+}
+
+// Some Argo responses omit the namespace on a namespace-scoped route.
+func inNamespace(meta models.ObjectMeta, namespace string) bool {
+	return meta.Name != "" && (meta.Namespace == "" || meta.Namespace == namespace)
+}
+
+func workflowDetailFromModel(resp models.Workflow) WorkflowDetail {
+	return WorkflowDetail{
+		Summary:     workflowSummaryFromModel(resp),
 		Message:     resp.Status.Message,
 		Labels:      nonnilStringMap(resp.Metadata.Labels),
 		Annotations: nonnilStringMap(resp.Metadata.Annotations),
 		Parameters:  renderParameters(resp.Spec.Arguments.Parameters),
 		Outputs:     renderParameters(resp.Status.Outputs.Parameters),
-	}, nil
+	}
 }
 
 func (c *Client) RetryWorkflow(ctx context.Context, namespace, name string, restartSuccessful bool) error {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name) + "/retry"
+	endpoint := c.endpoint("workflows", namespace, name, "retry")
 	body := models.WorkflowRetryRequest{
 		Name:              name,
 		Namespace:         namespace,
@@ -254,7 +270,7 @@ func (c *Client) RetryWorkflow(ctx context.Context, namespace, name string, rest
 }
 
 func (c *Client) TerminateWorkflow(ctx context.Context, namespace, name string) error {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name) + "/terminate"
+	endpoint := c.endpoint("workflows", namespace, name, "terminate")
 	body := models.WorkflowTerminateRequest{Name: name, Namespace: namespace}
 	return c.doJSON(ctx, http.MethodPut, endpoint, nil, body, nil)
 }
@@ -264,91 +280,86 @@ func (c *Client) ListCronWorkflows(ctx context.Context, namespace string, suspen
 	if err != nil {
 		return Page[CronWorkflowSummary]{}, err
 	}
-	endpoint := c.baseURL + "/api/v1/cron-workflows/" + url.PathEscape(namespace)
+	endpoint := c.endpoint("cron-workflows", namespace)
 	query := map[string]string{}
-	return scanPages(ctx, limit, continueToken, "CronWorkflow list", func(ctx context.Context, pageSize int, cursor string) ([]models.CronWorkflow, string, error) {
-		var resp models.CronWorkflowList
-		return fetchListPage(ctx, c, endpoint, query, pageSize, cursor, &resp, func() ([]models.CronWorkflow, string) {
+	return scanPages(ctx, c, endpoint, query, limit, continueToken, "CronWorkflow list",
+		func(resp models.CronWorkflowList) ([]models.CronWorkflow, string) {
 			return resp.Items, resp.Metadata.Continue
+		},
+		func(item models.CronWorkflow) (CronWorkflowSummary, bool) {
+			if !inNamespace(item.Metadata, namespace) || suspended != nil && item.Spec.Suspend != *suspended {
+				return CronWorkflowSummary{}, false
+			}
+			return cronSummary(item, namespace), true
 		})
-	}, func(item models.CronWorkflow) (CronWorkflowSummary, bool) {
-		summary := CronWorkflowSummary{
-			Name:      item.Metadata.Name,
-			Namespace: coalesce(item.Metadata.Namespace, namespace),
-			Schedule:  cronSchedule(item.Spec),
-			Schedules: cronSchedules(item.Spec),
-			Timezone:  item.Spec.Timezone,
-			Suspended: item.Spec.Suspend,
+}
+
+func cronSummary(item models.CronWorkflow, namespace string) CronWorkflowSummary {
+	summary := CronWorkflowSummary{
+		Name:      item.Metadata.Name,
+		Namespace: coalesce(item.Metadata.Namespace, namespace),
+		Timezone:  item.Spec.Timezone,
+		Suspended: item.Spec.Suspend,
+		Schedules: make([]string, 0, len(item.Spec.Schedules)),
+	}
+	for _, schedule := range item.Spec.Schedules {
+		if schedule != "" {
+			summary.Schedules = append(summary.Schedules, schedule)
 		}
-		if summary.Name == "" {
-			return CronWorkflowSummary{}, false
-		}
-		if suspended != nil && summary.Suspended != *suspended {
-			return CronWorkflowSummary{}, false
-		}
-		return summary, true
-	})
+	}
+	if len(summary.Schedules) == 0 && item.Spec.Schedule != "" {
+		summary.Schedules = []string{item.Spec.Schedule}
+	}
+	if len(summary.Schedules) != 0 {
+		summary.Schedule = summary.Schedules[0]
+	}
+	return summary
 }
 
 func (c *Client) GetCronWorkflow(ctx context.Context, namespace, name string) (*CronWorkflowDetail, error) {
-	endpoint := c.baseURL + "/api/v1/cron-workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+	endpoint := c.endpoint("cron-workflows", namespace, name)
 	var resp models.CronWorkflow
 	err := c.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &resp)
 	if err != nil {
 		return nil, err
 	}
-	schedules := cronSchedules(resp.Spec)
-	timezone := resp.Spec.Timezone
-	suspended := resp.Spec.Suspend
-	nextScheduledTime := ""
-	if !suspended {
-		nextScheduledTime = resp.Status.NextScheduledTime
-		if nextScheduledTime == "" {
-			nextScheduledTime = nextCronRun(schedules, timezone, time.Now())
+	if resp.Metadata.Name != name || !inNamespace(resp.Metadata, namespace) {
+		return nil, fmt.Errorf("cron workflow identity mismatch")
+	}
+	detail := &CronWorkflowDetail{CronWorkflowSummary: cronSummary(resp, namespace), LastScheduledTime: resp.Status.LastScheduledTime}
+	if !detail.Suspended {
+		detail.NextScheduledTime = resp.Status.NextScheduledTime
+		if detail.NextScheduledTime == "" {
+			detail.NextScheduledTime = nextCronRun(detail.Schedules, detail.Timezone, time.Now())
 		}
 	}
-	return &CronWorkflowDetail{
-		CronWorkflowSummary: CronWorkflowSummary{
-			Name:      resp.Metadata.Name,
-			Namespace: coalesce(resp.Metadata.Namespace, namespace),
-			Schedule:  cronSchedule(resp.Spec),
-			Schedules: schedules,
-			Timezone:  timezone,
-			Suspended: suspended,
-		},
-		LastScheduledTime: resp.Status.LastScheduledTime,
-		NextScheduledTime: nextScheduledTime,
-	}, nil
+	return detail, nil
 }
 
 func (c *Client) ToggleCronSuspension(ctx context.Context, namespace, name string, suspend bool) error {
-	action := "resume"
 	if suspend {
-		action = "suspend"
+		return c.doJSON(ctx, http.MethodPut, c.endpoint("cron-workflows", namespace, name, "suspend"), nil, models.CronWorkflowSuspendRequest{Name: name, Namespace: namespace}, nil)
 	}
-	endpoint := c.baseURL + "/api/v1/cron-workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name) + "/" + action
-	if suspend {
-		body := models.CronWorkflowSuspendRequest{Name: name, Namespace: namespace}
-		return c.doJSON(ctx, http.MethodPut, endpoint, nil, body, nil)
-	}
-	body := models.CronWorkflowResumeRequest{Name: name, Namespace: namespace}
-	return c.doJSON(ctx, http.MethodPut, endpoint, nil, body, nil)
+	return c.doJSON(ctx, http.MethodPut, c.endpoint("cron-workflows", namespace, name, "resume"), nil, models.CronWorkflowResumeRequest{Name: name, Namespace: namespace}, nil)
 }
 
 func (c *Client) GetCronHistory(ctx context.Context, namespace, name string, limit int, continueToken string) (Page[WorkflowSummary], error) {
-	if _, err := boundedLimit(limit, defaultHistoryLimit); err != nil {
+	limit, err := boundedLimit(limit, defaultHistoryLimit)
+	if err != nil {
 		return Page[WorkflowSummary]{}, err
 	}
-	if _, err := c.GetCronWorkflow(ctx, namespace, name); err != nil {
+	if _, err = c.GetCronWorkflow(ctx, namespace, name); err != nil {
 		return Page[WorkflowSummary]{}, err
 	}
 	labelSelector := "workflows.argoproj.io/cron-workflow=" + name
-	history, err := c.listWorkflows(ctx, namespace, WorkflowFilters{LabelSelector: labelSelector}, limit, continueToken, defaultHistoryLimit)
+	history, err := c.listWorkflows(ctx, namespace, WorkflowFilters{LabelSelector: labelSelector}, limit, continueToken)
 	if err != nil {
 		return Page[WorkflowSummary]{}, err
 	}
 	sort.SliceStable(history.Items, func(i, j int) bool {
-		return history.Items[i].StartedAt > history.Items[j].StartedAt
+		a, _ := time.Parse(time.RFC3339, history.Items[i].StartedAt)
+		b, _ := time.Parse(time.RFC3339, history.Items[j].StartedAt)
+		return a.After(b)
 	})
 	return history, nil
 }
@@ -358,28 +369,26 @@ func (c *Client) ListWorkflowTemplates(ctx context.Context, namespace, labelSele
 	if err != nil {
 		return Page[TemplateSummary]{}, err
 	}
-	endpoint := c.baseURL + "/api/v1/workflow-templates/" + url.PathEscape(namespace)
-	query := map[string]string{}
-	if labelSelector != "" {
-		query["listOptions.labelSelector"] = labelSelector
-	}
-	return scanPages(ctx, limit, continueToken, "WorkflowTemplate list", func(ctx context.Context, pageSize int, cursor string) ([]models.WorkflowTemplate, string, error) {
-		var resp models.WorkflowTemplateList
-		return fetchListPage(ctx, c, endpoint, query, pageSize, cursor, &resp, func() ([]models.WorkflowTemplate, string) {
+	endpoint := c.endpoint("workflow-templates", namespace)
+	query := map[string]string{"listOptions.labelSelector": labelSelector}
+	return scanPages(ctx, c, endpoint, query, limit, continueToken, "WorkflowTemplate list",
+		func(resp models.WorkflowTemplateList) ([]models.WorkflowTemplate, string) {
 			return resp.Items, resp.Metadata.Continue
+		},
+		func(item models.WorkflowTemplate) (TemplateSummary, bool) {
+			return templateSummaryFromModel(item.Metadata, item.Spec, namespace), inNamespace(item.Metadata, namespace)
 		})
-	}, func(item models.WorkflowTemplate) (TemplateSummary, bool) {
-		summary := templateSummaryFromModel(item.Metadata, item.Spec, namespace)
-		return summary, summary.Name != ""
-	})
 }
 
 func (c *Client) GetWorkflowTemplate(ctx context.Context, namespace, name string) (*TemplateDetail, error) {
-	endpoint := c.baseURL + "/api/v1/workflow-templates/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+	endpoint := c.endpoint("workflow-templates", namespace, name)
 	var resp models.WorkflowTemplate
 	err := c.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &resp)
 	if err != nil {
 		return nil, err
+	}
+	if resp.Metadata.Name != name || !inNamespace(resp.Metadata, namespace) {
+		return nil, fmt.Errorf("workflow template identity mismatch")
 	}
 	summary := templateSummaryFromModel(resp.Metadata, resp.Spec, namespace)
 	return &TemplateDetail{
@@ -393,26 +402,22 @@ func (c *Client) ListClusterWorkflowTemplates(ctx context.Context, labelSelector
 	if err != nil {
 		return Page[ClusterTemplateSummary]{}, err
 	}
-	endpoint := c.baseURL + "/api/v1/cluster-workflow-templates"
-	query := map[string]string{}
-	if labelSelector != "" {
-		query["listOptions.labelSelector"] = labelSelector
-	}
-	return scanPages(ctx, limit, continueToken, "ClusterWorkflowTemplate list", func(ctx context.Context, pageSize int, cursor string) ([]models.ClusterWorkflowTemplate, string, error) {
-		var resp models.ClusterWorkflowTemplateList
-		return fetchListPage(ctx, c, endpoint, query, pageSize, cursor, &resp, func() ([]models.ClusterWorkflowTemplate, string) {
+	endpoint := c.endpoint("cluster-workflow-templates")
+	query := map[string]string{"listOptions.labelSelector": labelSelector}
+	return scanPages(ctx, c, endpoint, query, limit, continueToken, "ClusterWorkflowTemplate list",
+		func(resp models.ClusterWorkflowTemplateList) ([]models.ClusterWorkflowTemplate, string) {
 			return resp.Items, resp.Metadata.Continue
+		},
+		func(item models.ClusterWorkflowTemplate) (ClusterTemplateSummary, bool) {
+			name := item.Metadata.Name
+			if name == "" {
+				return ClusterTemplateSummary{}, false
+			}
+			return ClusterTemplateSummary{
+				Name:       name,
+				Entrypoint: item.Spec.Entrypoint,
+			}, true
 		})
-	}, func(item models.ClusterWorkflowTemplate) (ClusterTemplateSummary, bool) {
-		name := item.Metadata.Name
-		if name == "" {
-			return ClusterTemplateSummary{}, false
-		}
-		return ClusterTemplateSummary{
-			Name:       name,
-			Entrypoint: item.Spec.Entrypoint,
-		}, true
-	})
 }
 
 func boundedLimit(limit, defaultLimit int) (int, error) {
@@ -425,25 +430,9 @@ func boundedLimit(limit, defaultLimit int) (int, error) {
 	return limit, nil
 }
 
-func setContinueQuery(query map[string]string, cursor string) {
-	if cursor == "" {
-		delete(query, "listOptions.continue")
-		return
-	}
-	query["listOptions.continue"] = cursor
-}
-
-func fetchListPage[Item, Response any](ctx context.Context, client *Client, endpoint string, query map[string]string, pageSize int, cursor string, response *Response, unpack func() ([]Item, string)) ([]Item, string, error) {
-	query["listOptions.limit"] = intString(pageSize)
-	setContinueQuery(query, cursor)
-	if err := client.doJSON(ctx, http.MethodGet, endpoint, query, nil, response); err != nil {
-		return nil, "", err
-	}
-	items, next := unpack()
-	return items, next, nil
-}
-
-func scanPages[Raw, Item any](ctx context.Context, limit int, initialCursor, resource string, fetch func(context.Context, int, string) ([]Raw, string, error), project func(Raw) (Item, bool)) (Page[Item], error) {
+func scanPages[Response, Raw, Item any](ctx context.Context, client *Client, endpoint string, query map[string]string, limit int, initialCursor, resource string,
+	unpack func(Response) ([]Raw, string), project func(Raw) (Item, bool),
+) (Page[Item], error) {
 	result := Page[Item]{Items: make([]Item, 0, limit)}
 	seen := map[string]struct{}{}
 	if initialCursor != "" {
@@ -455,10 +444,13 @@ func scanPages[Raw, Item any](ctx context.Context, limit int, initialCursor, res
 			return Page[Item]{}, fmt.Errorf("argo %s exceeded %d backend pages", resource, maximumBackendPages)
 		}
 		remaining := limit - len(result.Items)
-		raw, next, err := fetch(ctx, remaining, cursor)
-		if err != nil {
+		query["listOptions.limit"] = strconv.Itoa(remaining)
+		query["listOptions.continue"] = cursor
+		var resp Response
+		if err := client.doJSON(ctx, http.MethodGet, endpoint, query, nil, &resp); err != nil {
 			return Page[Item]{}, err
 		}
+		raw, next := unpack(resp)
 		if len(raw) > remaining {
 			return Page[Item]{}, fmt.Errorf("argo %s returned %d items after a limit of %d was requested; cannot continue without dropping items", resource, len(raw), remaining)
 		}
@@ -482,11 +474,14 @@ func scanPages[Raw, Item any](ctx context.Context, limit int, initialCursor, res
 }
 
 func (c *Client) GetClusterWorkflowTemplate(ctx context.Context, name string) (*ClusterTemplateDetail, error) {
-	endpoint := c.baseURL + "/api/v1/cluster-workflow-templates/" + url.PathEscape(name)
+	endpoint := c.endpoint("cluster-workflow-templates", name)
 	var resp models.ClusterWorkflowTemplate
 	err := c.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &resp)
 	if err != nil {
 		return nil, err
+	}
+	if resp.Metadata.Name != name {
+		return nil, fmt.Errorf("cluster workflow template identity mismatch")
 	}
 	return &ClusterTemplateDetail{
 		ClusterTemplateSummary: ClusterTemplateSummary{
@@ -511,8 +506,10 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, query map[
 		return &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint}
 	}
 	if destination == nil {
-		var discarded json.RawMessage
-		destination = &discarded
+		if resp.StatusCode == http.StatusNoContent {
+			return nil
+		}
+		destination = &struct{}{}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(destination); err != nil {
 		return &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("decode json from %s: %w", endpoint, err)}
@@ -524,25 +521,8 @@ func (c *Client) newRequest(ctx context.Context, method, endpoint string, query 
 	if !c.Enabled() {
 		return nil, fmt.Errorf("argo client is not configured")
 	}
-	if len(query) > 0 {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("parse url %s: %w", endpoint, err)
-		}
-		values := u.Query()
-		for key, value := range query {
-			if value != "" {
-				values.Set(key, value)
-			}
-		}
-		u.RawQuery = values.Encode()
-		endpoint = u.String()
-	}
-
-	var reader *bytes.Reader
-	if body == nil {
-		reader = bytes.NewReader(nil)
-	} else {
+	var reader io.Reader
+	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshal request body: %w", err)
@@ -552,6 +532,15 @@ func (c *Client) newRequest(ctx context.Context, method, endpoint string, query 
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
+	}
+	if len(query) > 0 {
+		values := req.URL.Query()
+		for key, value := range query {
+			if value != "" {
+				values.Set(key, value)
+			}
+		}
+		req.URL.RawQuery = values.Encode()
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -594,40 +583,22 @@ func templateNames(spec models.WorkflowSpec) []string {
 	return names
 }
 
-func cronSchedules(spec models.CronWorkflowSpec) []string {
-	schedules := make([]string, 0, len(spec.Schedules))
-	for _, schedule := range spec.Schedules {
-		if schedule != "" {
-			schedules = append(schedules, schedule)
-		}
-	}
-	if len(schedules) == 0 {
-		if spec.Schedule != "" {
-			return []string{spec.Schedule}
-		}
-	}
-	return schedules
-}
-
-func cronSchedule(spec models.CronWorkflowSpec) string {
-	if schedules := cronSchedules(spec); len(schedules) > 0 {
-		return schedules[0]
-	}
-	return ""
-}
-
 func nextCronRun(schedules []string, timezone string, now time.Time) string {
 	var next time.Time
 	for _, expression := range schedules {
 		if timezone != "" {
 			expression = "CRON_TZ=" + timezone + " " + expression
 		}
+		// robfig/cron slices up to the first space when parsing a zone prefix.
+		if !strings.Contains(expression, " ") && (strings.HasPrefix(expression, "TZ=") || strings.HasPrefix(expression, "CRON_TZ=")) {
+			continue
+		}
 		schedule, err := cron.ParseStandard(expression)
 		if err != nil {
 			continue
 		}
 		candidate := schedule.Next(now)
-		if next.IsZero() || candidate.Before(next) {
+		if !candidate.IsZero() && (next.IsZero() || candidate.Before(next)) {
 			next = candidate
 		}
 	}
@@ -657,30 +628,17 @@ func renderParameterJSON(raw json.RawMessage) string {
 		return ""
 	}
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil || value == nil {
 		return ""
 	}
-	switch typed := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return typed
-	case bool:
-		return strconv.FormatBool(typed)
-	case float64:
-		if typed == float64(int64(typed)) {
-			return strconv.FormatInt(int64(typed), 10)
-		}
-		return fmt.Sprintf("%v", typed)
-	case map[string]any, []any:
-		data, err := json.Marshal(typed)
-		if err != nil {
-			return ""
-		}
-		return string(data)
-	default:
-		return fmt.Sprintf("%v", typed)
+	if str, ok := value.(string); ok {
+		return str
 	}
+	// Re-encode objects with stable key order while retaining exact JSON numbers.
+	data, _ := json.Marshal(value)
+	return string(data)
 }
 
 func nonnilStringMap(input map[string]string) map[string]string {
@@ -688,37 +646,6 @@ func nonnilStringMap(input map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return input
-}
-
-type logEnvelope struct {
-	Error   json.RawMessage `json:"error"`
-	Result  json.RawMessage `json:"result"`
-	PodName string          `json:"podName"`
-	Content string          `json:"content"`
-}
-
-type logResult struct {
-	PodName string `json:"podName"`
-	Content string `json:"content"`
-}
-
-func emptyJSONValue(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return true
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &object); err != nil {
-		return false
-	}
-	return len(object) == 0
-}
-
-func intString(v int) string {
-	if v <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d", v)
 }
 
 func coalesce(values ...string) string {

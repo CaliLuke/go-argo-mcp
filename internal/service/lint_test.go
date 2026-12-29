@@ -65,6 +65,8 @@ func TestLintRejectsInvalidManifestAndClusterNamespaceBeforeArgo(t *testing.T) {
 	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), DefaultNamespace: "argo-ci", Policy: Policy{AllowedNamespaces: []string{"argo-ci"}, DeniedNamespaces: []string{"blocked"}}})
 	invalid := []string{`null`, `[]`, `{"kind":"Workflow"}`, `{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"x","namespace":"other"}}`, `{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"x"}} {}`}
 	invalid = append(invalid,
+		`{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":null,"generateName":"build-"}}`,
+		`{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"build","generateName":null}}`,
 		`{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"x","namespace":null}}`,
 		`{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"x","namespace":0}}`,
 		`{"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"x","namespace":{}}}`,

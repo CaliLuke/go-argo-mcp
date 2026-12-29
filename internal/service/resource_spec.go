@@ -10,12 +10,10 @@ import (
 )
 
 func (s *ArgoService) GetResourceSpec(ctx context.Context, p *genargo.GetResourceSpecPayload) (*genargo.ResourceSpecResult, error) {
-	kind, name := strings.TrimSpace(p.Kind), strings.TrimSpace(p.Name)
-	if name == "" {
-		return nil, invalidInput("name is required")
-	}
-	if !safeReadSegment(name) {
-		return nil, invalidInput("name must be a safe path segment")
+	kind := strings.TrimSpace(p.Kind)
+	name, err := resourceName(p.Name)
+	if err != nil {
+		return nil, err
 	}
 	if kind != "workflow" && kind != "workflow_template" && kind != "cluster_workflow_template" && kind != "cron_workflow" {
 		return nil, invalidInput("kind is invalid")
@@ -26,12 +24,9 @@ func (s *ArgoService) GetResourceSpec(ctx context.Context, p *genargo.GetResourc
 			return nil, invalidInput("namespace is forbidden for cluster-scoped templates")
 		}
 	} else {
-		namespace = s.namespace(p.Namespace)
-		if err := s.authorizeNamespace(namespace); err != nil {
+		namespace, err = s.namespace(p.Namespace)
+		if err != nil {
 			return nil, err
-		}
-		if !safeReadSegment(namespace) {
-			return nil, invalidInput("namespace must be a safe path segment")
 		}
 	}
 	section := p.Section
@@ -87,14 +82,14 @@ func selectResourceSpec(spec json.RawMessage, kind, section, templateName string
 		if len(workflowSpec) == 0 || string(workflowSpec) == "null" {
 			workflowSpec = json.RawMessage(`{}`)
 		}
+		fields = nil
 		if err := json.Unmarshal(workflowSpec, &fields); err != nil || fields == nil {
 			return nil, invalidInput("Argo returned a malformed cron workflowSpec")
 		}
-		spec = workflowSpec
 	}
 	switch section {
 	case "spec":
-		return compactJSON(spec)
+		return json.Marshal(spec)
 	case "arguments":
 		return selectedField(fields, "arguments", `{}`)
 	case "templates":
@@ -118,7 +113,7 @@ func selectResourceSpec(spec json.RawMessage, kind, section, templateName string
 			}
 		}
 		if matches == 1 {
-			return compactJSON(match)
+			return json.Marshal(match)
 		}
 		if matches > 1 {
 			return nil, invalidInput("template_name matched more than one template")
@@ -145,13 +140,7 @@ func selectResourceSpec(spec json.RawMessage, kind, section, templateName string
 		}
 		for _, key := range []string{"arguments", "workflowTemplateRef"} {
 			if raw := fields[key]; len(raw) != 0 {
-				var value any
-				decoder := json.NewDecoder(strings.NewReader(string(raw)))
-				decoder.UseNumber()
-				if err := decoder.Decode(&value); err != nil {
-					return nil, invalidInput("Argo returned malformed " + key)
-				}
-				summary[key] = value
+				summary[key] = raw
 			}
 		}
 		return json.Marshal(summary)
@@ -165,15 +154,5 @@ func selectedField(fields map[string]json.RawMessage, key, empty string) ([]byte
 	if len(raw) == 0 || string(raw) == "null" {
 		raw = json.RawMessage(empty)
 	}
-	return compactJSON(raw)
-}
-
-func compactJSON(raw json.RawMessage) ([]byte, error) {
-	var value any
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return nil, invalidInput("Argo returned malformed spec JSON")
-	}
-	return json.Marshal(value)
+	return json.Marshal(raw)
 }

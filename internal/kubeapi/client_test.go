@@ -212,3 +212,32 @@ func TestDiagnoseEventFailureIsPerPodButCancellationAborts(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestDiagnoseRejectsRepeatedCursor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":{"continue":"same"},"items":[]}`))
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Diagnose(t.Context(), "n", "w", "wf", "", 1, "same"); err == nil {
+		t.Fatal("accepted repeated continuation token")
+	}
+}
+
+func TestContainerTimestampBounds(t *testing.T) {
+	prefix := strings.Repeat("x", 255)
+	long := prefix + "界"
+	var item pod
+	item.Status.ContainerStatuses = []containerStatus{{
+		State:     containerStates{Running: &stateRunning{StartedAt: long}},
+		LastState: containerStates{Terminated: &stateTerminated{StartedAt: long, FinishedAt: long}},
+	}}
+	result := projectPod(item)
+	state := result.Containers[0]
+	if !result.Truncated || *state.State.StartedAt != prefix || *state.LastState.StartedAt != prefix || *state.LastState.FinishedAt != prefix {
+		t.Fatal("container timestamps were not clipped at UTF-8 boundaries")
+	}
+}

@@ -3,8 +3,10 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestConfigTransportDefaultsAndValidation(t *testing.T) {
@@ -53,9 +55,6 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestKubernetesConfigurationIsExplicitAndComplete(t *testing.T) {
-	lookup := func(values map[string]string) func(string) (string, bool) {
-		return func(key string) (string, bool) { value, ok := values[key]; return value, ok }
-	}
 	for _, values := range []map[string]string{{"KUBERNETES_TOKEN": "token"}, {"KUBERNETES_CA_PEM": "pem"}} {
 		if _, err := ConfigFromLookup(lookup(values)); err == nil {
 			t.Fatalf("accepted partial config: %#v", values)
@@ -86,9 +85,28 @@ func TestStdioRejectsStdoutAudit(t *testing.T) {
 				default:
 					return "", false
 				}
-			}); err == nil && path != procPath && path != "/proc/self/fd/1" {
+			}); err == nil {
 				t.Fatalf("expected stdout audit rejection for %q", path)
 			}
 		})
+	}
+}
+
+func TestPolicyAndTimeoutConfiguration(t *testing.T) {
+	for _, value := range []string{"", "invalid"} {
+		cfg, err := ConfigFromLookup(lookup(map[string]string{
+			"MCP_ALLOW_MUTATIONS": value, "MCP_ALLOW_DESTRUCTIVE": value, "MCP_REQUIRE_CONFIRMATION": value,
+		}))
+		if err != nil || cfg.AllowMutations || cfg.AllowDestructive || !cfg.RequireConfirmation {
+			t.Fatalf("unsafe policy for %q: %+v, %v", value, cfg, err)
+		}
+	}
+	cfg, err := ConfigFromLookup(lookup(map[string]string{
+		"MCP_ALLOW_MUTATIONS": "true", "MCP_REQUIRE_CONFIRMATION": "false",
+		"MCP_NAMESPACES_ALLOW": " default, ci , ,", "MCP_NAMESPACES_DENY": " prod ",
+		"ARGO_REQUEST_TIMEOUT_SECONDS": "9223372036854775807",
+	}))
+	if err != nil || !cfg.AllowMutations || cfg.AllowDestructive || cfg.RequireConfirmation || !slices.Equal(cfg.AllowedNamespaces, []string{"default", "ci"}) || !slices.Equal(cfg.DeniedNamespaces, []string{"prod"}) || cfg.ArgoRequestTimeout != 30*time.Second {
+		t.Fatalf("incorrect policy or timeout: %+v, %v", cfg, err)
 	}
 }

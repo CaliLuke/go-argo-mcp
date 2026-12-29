@@ -18,7 +18,7 @@ func TestWaitWorkflowReturnsTerminalFailureAsSuccessfulRead(t *testing.T) {
 		if calls.Add(1) > 1 {
 			phase = "Failed"
 		}
-		_, _ = w.Write([]byte(`{"metadata":{"name":"build","namespace":"argo-ci"},"status":{"phase":"` + phase + `"}}`))
+		_, _ = w.Write([]byte(`{"metadata":{"name":"build","namespace":"default"},"status":{"phase":"` + phase + `"}}`))
 	}))
 	defer server.Close()
 

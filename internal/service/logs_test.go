@@ -63,7 +63,7 @@ func TestGetWorkflowLogsAutoFallsBackFromEmptyLiveToExactArtifact(t *testing.T) 
 		case "/artifact-files/argo-ci/workflows/build/a/outputs/main-logs":
 			_, _ = w.Write([]byte("Error one\nhealthy\n"))
 		default:
-			t.Fatalf("unexpected request: %s", r.URL.Path)
+			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()

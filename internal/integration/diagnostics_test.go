@@ -141,15 +141,7 @@ func diagnosticResult(t *testing.T, result *mcp.CallToolResult) map[string]any {
 	if result.IsError {
 		t.Fatalf("tool error: %+v", result)
 	}
-	raw, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return structuredMap(t, result)
 }
 
 func TestDiagnosticNamespaceDenialBeforeIO(t *testing.T) {

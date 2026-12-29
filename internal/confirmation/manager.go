@@ -3,6 +3,7 @@ package confirmation
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"maps"
 	"sync"
 	"time"
 )
@@ -22,10 +23,11 @@ type grant struct {
 }
 
 type Manager struct {
-	mu     sync.Mutex
-	grants map[string]grant
-	ttl    time.Duration
-	now    func() time.Time
+	mu        sync.Mutex
+	nextSweep time.Time
+	grants    map[string]grant
+	ttl       time.Duration
+	now       func() time.Time
 }
 
 func New(config Config) *Manager {
@@ -40,18 +42,21 @@ func New(config Config) *Manager {
 	return &Manager{grants: make(map[string]grant), ttl: ttl, now: now}
 }
 
-func (m *Manager) Issue(action, namespace, name string) (string, error) {
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
-	}
-	token := base64.RawURLEncoding.EncodeToString(random)
+func (m *Manager) Issue(action, namespace, name string) string {
+	var random [32]byte
+	_, _ = rand.Read(random[:]) // crypto/rand.Read always fills the buffer.
+	token := base64.RawURLEncoding.EncodeToString(random[:])
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pruneExpired()
-	m.grants[token] = grant{action: action, namespace: namespace, name: name, expiresAt: m.now().Add(m.ttl)}
-	return token, nil
+	now := m.now()
+	// Consumption checks expiry directly. Sweep abandoned previews at most once per TTL.
+	if !now.Before(m.nextSweep) {
+		maps.DeleteFunc(m.grants, func(_ string, g grant) bool { return !now.Before(g.expiresAt) })
+		m.nextSweep = now.Add(m.ttl)
+	}
+	m.grants[token] = grant{action: action, namespace: namespace, name: name, expiresAt: now.Add(m.ttl)}
+	return token
 }
 
 func (m *Manager) Consume(token, action, namespace, name string) bool {
@@ -60,20 +65,10 @@ func (m *Manager) Consume(token, action, namespace, name string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pruneExpired()
 	got, ok := m.grants[token]
 	if !ok || got.action != action || got.namespace != namespace || got.name != name {
 		return false
 	}
 	delete(m.grants, token)
-	return true
-}
-
-func (m *Manager) pruneExpired() {
-	now := m.now()
-	for token, item := range m.grants {
-		if !now.Before(item.expiresAt) {
-			delete(m.grants, token)
-		}
-	}
+	return m.now().Before(got.expiresAt)
 }

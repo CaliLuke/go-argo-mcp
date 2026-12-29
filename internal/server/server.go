@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/CaliLuke/loom-mcp/v2/runtime/mcp/sdkbridge"
-	loomotel "github.com/CaliLuke/loom/observability/otel"
 	loom "github.com/CaliLuke/loom/pkg"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
@@ -30,8 +29,8 @@ import (
 
 type telemetryRuntime interface {
 	IsEnabled() bool
-	HTTPMiddleware(string, loomotel.HTTPMetricMode) func(http.Handler) http.Handler
-	WrapHTTPClient(*http.Client, string, loomotel.HTTPMetricMode) *http.Client
+	HTTPMiddleware() func(http.Handler) http.Handler
+	WrapArgoClient(*http.Client) *http.Client
 	Emit(context.Context, string, string, ...attribute.KeyValue)
 	Shutdown(context.Context) error
 }
@@ -52,7 +51,7 @@ type dependencies struct {
 func defaultDependencies() dependencies {
 	return dependencies{
 		startTelemetry: func(ctx context.Context, cfg Config) (telemetryRuntime, error) {
-			return observability.Start(ctx, observability.ConfigFromEnv(genargo.ServiceName, cfg.Version))
+			return observability.Start(ctx, genargo.ServiceName, cfg.Version)
 		},
 		openAudit:    func(path string) (auditLogger, error) { return mcpaudit.Open(path) },
 		newSDKServer: mcpargo.NewSDKServer,
@@ -64,7 +63,6 @@ func defaultDependencies() dependencies {
 }
 
 type Application struct {
-	cfg       Config
 	telemetry telemetryRuntime
 	audit     auditLogger
 	sdk       *mcpargo.SDKServer
@@ -94,7 +92,7 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 	}
 	if cfg.ArgoBaseURL != "" {
 		parsed, err := url.Parse(cfg.ArgoBaseURL)
-		if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(cfg.ArgoBaseURL, "#") {
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || strings.ContainsAny(cfg.ArgoBaseURL, "?#") {
 			return nil, fmt.Errorf("invalid ARGO_BASE_URL")
 		}
 	}
@@ -102,18 +100,11 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 	if err != nil {
 		return nil, fmt.Errorf("start otel runtime: %w", err)
 	}
-	app := &Application{cfg: cfg, telemetry: runtime}
+	app := &Application{telemetry: runtime}
 	cleanupOnError := func(cause error) (*Application, error) {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(cfg))
-		defer cancel()
-		if closeErr := app.Close(cleanupCtx); closeErr != nil {
-			return nil, errors.Join(cause, closeErr)
-		}
-		return nil, cause
+		return nil, errors.Join(cause, app.shutdown(cfg))
 	}
 
-	baseClient := newArgoBaseHTTPClient(cfg)
-	argoHTTPClient := runtime.WrapHTTPClient(baseClient, "argo-api", loomotel.HTTPMetricModeNone)
 	var kubernetes service.KubernetesDiagnostics
 	if cfg.KubernetesAPIURL != "" {
 		kubernetes, err = kubeapi.New(kubeapi.Config{BaseURL: cfg.KubernetesAPIURL, Token: cfg.KubernetesToken, CAPEM: cfg.KubernetesCAPEM, Timeout: 10 * time.Second})
@@ -130,7 +121,7 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 			InsecureSkipVerify: cfg.ArgoInsecureSkipVerify,
 			TLSServerName:      cfg.ArgoTLSServerName,
 			RequestTimeout:     cfg.ArgoRequestTimeout,
-			HTTPClient:         argoHTTPClient,
+			WrapHTTPClient:     runtime.WrapArgoClient,
 		}),
 		DefaultNamespace: cfg.DefaultNamespace,
 		BuildVersion:     cfg.Version,
@@ -163,7 +154,7 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 		adapterOptions.ToolCallInterceptors = append(adapterOptions.ToolCallInterceptors, audit.Interceptor())
 	}
 	serverOptions := &mcpargo.SDKServerOptions{Adapter: adapterOptions}
-	if cfg.Transport != TransportStdio {
+	if security != nil {
 		serverOptions.StreamableHTTP = &sdkbridge.StreamableHTTPOptions{
 			Stateless:                    cfg.Transport == TransportHTTPStateless,
 			DisableLocalhostProtection:   true,
@@ -176,19 +167,21 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 		return cleanupOnError(fmt.Errorf("build MCP server: %w", err))
 	}
 	app.sdk = sdk
-	mux := http.NewServeMux()
-	rpcHandler := sdk.Handler
 	if security != nil {
-		rpcHandler = security.middleware(rpcHandler)
+		mux := http.NewServeMux()
+		mux.Handle("/rpc", security.middleware(sdk.Handler))
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		})
+		app.handler = instrumentedHTTPHandler(runtime, mux)
 	}
-	mux.Handle("/rpc", rpcHandler)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	metricMode := observability.ConfigFromEnv(genargo.ServiceName, cfg.Version).MetricMode
-	app.handler = instrumentedHTTPHandler(runtime, metricMode, mux)
 	return app, nil
+}
+
+func (a *Application) shutdown(cfg Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(cfg))
+	defer cancel()
+	return a.Close(ctx)
 }
 
 func (a *Application) Handler() http.Handler { return a.handler }
@@ -218,9 +211,7 @@ func runWithDependencies(ctx context.Context, cfg Config, deps dependencies) (ru
 		return err
 	}
 	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(cfg))
-		defer cancel()
-		runErr = errors.Join(runErr, app.Close(cleanupCtx))
+		runErr = errors.Join(runErr, app.shutdown(cfg))
 	}()
 	if cfg.Transport == TransportStdio {
 		log.Printf("starting Argo Workflows MCP stdio server")
@@ -243,11 +234,7 @@ func runHTTP(ctx context.Context, cfg Config, app *Application, deps dependencie
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 
-	log.Printf("starting Argo Workflows MCP %s server on %s", cfg.Transport, listener.Addr())
-	log.Printf("mcp endpoint: http://%s/rpc", listener.Addr())
-	log.Printf("service: %s", genargo.ServiceName)
-	log.Printf("default namespace: %s", cfg.DefaultNamespace)
-	log.Printf("otel enabled: %t", app.telemetry.IsEnabled())
+	log.Printf("starting %s %s at http://%s/rpc (namespace=%s, otel=%t)", genargo.ServiceName, cfg.Transport, listener.Addr(), cfg.DefaultNamespace, app.telemetry.IsEnabled())
 	app.telemetry.Emit(ctx, "go-argo-mcp.startup", "server starting",
 		attribute.String("server.addr", listener.Addr().String()),
 		attribute.String("service.name", genargo.ServiceName),
@@ -280,46 +267,37 @@ func shutdownTimeout(cfg Config) time.Duration {
 	return 5 * time.Second
 }
 
-func requestLoggingMiddleware(runtime telemetryRuntime, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func instrumentedHTTPHandler(runtime telemetryRuntime, next http.Handler) http.Handler {
+	if !runtime.IsEnabled() {
+		return next
+	}
+	// Instrument only an allow-listed view. The SDK gets the original request
+	// with the span context, including its real routing and authorization data.
+	type originalRequest struct{}
+	observed := runtime.HTTPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runtime.Emit(r.Context(), "go-argo-mcp.http", "http request received",
 			attribute.String("http.method", r.Method),
-			attribute.String("http.route", routeName(r)),
+			attribute.String("http.route", r.URL.Path),
 		)
-		next.ServeHTTP(w, r)
-	})
-}
-
-func instrumentedHTTPHandler(runtime telemetryRuntime, metricMode loomotel.HTTPMetricMode, next http.Handler) http.Handler {
+		original, _ := r.Context().Value(originalRequest{}).(*http.Request)
+		next.ServeHTTP(w, original.WithContext(r.Context()))
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		terminal := http.HandlerFunc(func(w http.ResponseWriter, observedRequest *http.Request) {
-			next.ServeHTTP(w, r.Clone(observedRequest.Context()))
-		})
-		observed := runtime.HTTPMiddleware(genargo.ServiceName, metricMode)(requestLoggingMiddleware(runtime, terminal))
-		clone := r.Clone(r.Context())
-		urlCopy := *r.URL
-		urlCopy.RawQuery, urlCopy.ForceQuery = "", false
-		urlCopy.Host = "mcp.invalid"
+		path := r.URL.Path
+		if path != "/rpc" && path != "/healthz" {
+			path = "/unmatched"
+		}
+		view := &http.Request{
+			Method: safeHTTPMethod(r.Method), RequestURI: path, RemoteAddr: "0.0.0.0:0",
+			Host: "mcp.invalid", Header: make(http.Header),
+			URL:   &url.URL{Scheme: "http", Host: "mcp.invalid", Path: path},
+			Proto: r.Proto, ProtoMajor: r.ProtoMajor, ProtoMinor: r.ProtoMinor,
+		}
 		if r.TLS != nil {
-			urlCopy.Scheme = "https"
-		} else {
-			urlCopy.Scheme = "http"
+			view.URL.Scheme = "https"
+			view.TLS = &tls.ConnectionState{Version: r.TLS.Version}
 		}
-		if urlCopy.Path != "/rpc" && urlCopy.Path != "/healthz" {
-			urlCopy.Path = "/unmatched"
-		}
-		clone.URL = &urlCopy
-		clone.Host = "mcp.invalid"
-		clone.RemoteAddr = "0.0.0.0:0"
-		clone.Header = make(http.Header)
-		clone.Method = safeHTTPMethod(r.Method)
-		if r.TLS != nil {
-			tlsState := *r.TLS
-			tlsState.ServerName = ""
-			clone.TLS = &tlsState
-		}
-		clone.RequestURI = urlCopy.Path
-		observed.ServeHTTP(w, clone)
+		observed.ServeHTTP(w, view.WithContext(context.WithValue(r.Context(), originalRequest{}, r)))
 	})
 }
 
@@ -330,31 +308,4 @@ func safeHTTPMethod(method string) string {
 	default:
 		return "OTHER"
 	}
-}
-
-func routeName(r *http.Request) string {
-	if r.Pattern != "" {
-		return r.Pattern
-	}
-	if r.URL.Path == "/rpc" || r.URL.Path == "/healthz" {
-		return r.URL.Path
-	}
-	return "unmatched"
-}
-
-func newArgoBaseHTTPClient(cfg Config) *http.Client {
-	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return &http.Client{}
-	}
-	transport := defaultTransport.Clone()
-	if cfg.ArgoInsecureSkipVerify || cfg.ArgoTLSServerName != "" {
-		transport.TLSClientConfig = &tls.Config{
-			InsecureSkipVerify: cfg.ArgoInsecureSkipVerify, // #nosec G402 -- explicit operator configuration
-			ServerName:         cfg.ArgoTLSServerName,
-		}
-	}
-	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
 }

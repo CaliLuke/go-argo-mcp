@@ -11,13 +11,18 @@ func TestRenderFormula(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render returned error: %v", err)
 	}
+	text := strings.Join(strings.Fields(string(formula)), " ")
+	for archive, sum := range checksums {
+		pair := `releases/download/v1.2.3/` + archive + `" sha256 "` + sum + `"`
+		if !strings.Contains(text, pair) {
+			t.Errorf("missing archive or mismatched checksum for %s", archive)
+		}
+	}
 	for _, expected := range []string{
 		`version "1.2.3"`,
-		`releases/download/v1.2.3/go-argo-mcp_Darwin_arm64.tar.gz`,
-		`sha256 "` + strings.Repeat("a", 64) + `"`,
 		`system bin/"go-argo-mcp", "--version"`,
 	} {
-		if !strings.Contains(string(formula), expected) {
+		if !strings.Contains(text, expected) {
 			t.Errorf("formula does not contain %q", expected)
 		}
 	}
@@ -46,50 +51,31 @@ func TestRenderCaskUsesDarwinArchivesForBothArchitectures(t *testing.T) {
 	}
 }
 
-func TestRenderCaskDoesNotRequireLinuxChecksums(t *testing.T) {
-	_, err := RenderCask("1.2.3", map[string]string{
-		darwinARM64: strings.Repeat("a", 64),
-		darwinAMD64: strings.Repeat("b", 64),
-	})
-	if err != nil {
-		t.Fatalf("RenderCask returned error: %v", err)
-	}
-}
-
-func TestRenderCaskRejectsInvalidInput(t *testing.T) {
-	if _, err := RenderCask("v1.2.3", completeChecksums()); err == nil {
-		t.Fatal("expected invalid version error")
-	}
-	if _, err := RenderCask("1.2.3", map[string]string{
-		darwinARM64: strings.Repeat("a", 64),
-	}); err == nil {
-		t.Fatal("expected missing checksum error")
-	}
-	if _, err := RenderCask("1.2.3", map[string]string{
-		darwinARM64: strings.Repeat("x", 64),
-		darwinAMD64: strings.Repeat("b", 64),
-	}); err == nil {
-		t.Fatal("expected invalid checksum error")
-	}
-}
-
 func TestRenderRejectsInvalidInput(t *testing.T) {
-	if _, err := Render("v1.2.3", map[string]string{}); err == nil {
-		t.Fatal("expected invalid version error")
+	for name, renderPackage := range map[string]func(string, map[string]string) ([]byte, error){"formula": Render, "cask": RenderCask} {
+		t.Run(name, func(t *testing.T) {
+			sums := completeChecksums()
+			if _, err := renderPackage("v1.2.3", sums); err == nil {
+				t.Fatal("accepted version with v prefix")
+			}
+			delete(sums, darwinARM64)
+			if _, err := renderPackage("1.2.3", sums); err == nil {
+				t.Fatal("accepted missing checksum")
+			}
+			sums[darwinARM64] = strings.Repeat("x", 64)
+			if _, err := renderPackage("1.2.3", sums); err == nil {
+				t.Fatal("accepted invalid checksum")
+			}
+		})
 	}
-	if _, err := Render("1.2.3", map[string]string{}); err == nil {
-		t.Fatal("expected missing checksum error")
-	}
-	if _, err := Render("1.2.3", map[string]string{
-		darwinARM64: strings.Repeat("x", 64),
-		darwinAMD64: strings.Repeat("b", 64),
-		linuxARM64:  strings.Repeat("c", 64),
-		linuxAMD64:  strings.Repeat("d", 64),
-	}); err == nil {
-		t.Fatal("expected invalid checksum error")
-	}
-	if _, err := ParseChecksums(strings.NewReader("not-a-checksum  file")); err == nil {
-		t.Fatal("expected invalid checksum error")
+}
+
+func TestParseChecksumsRejectsAmbiguousInput(t *testing.T) {
+	line := strings.Repeat("a", 64) + "  " + darwinARM64 + "\n"
+	for _, input := range []string{"not-a-checksum  file", line + line} {
+		if _, err := ParseChecksums(strings.NewReader(input)); err == nil {
+			t.Errorf("accepted invalid checksum input %q", input)
+		}
 	}
 }
 

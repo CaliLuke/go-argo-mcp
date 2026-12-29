@@ -20,18 +20,12 @@ const (
 
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 
-type formulaData struct {
+type packageData struct {
 	Version     string
 	DarwinARM64 string
 	DarwinAMD64 string
 	LinuxARM64  string
 	LinuxAMD64  string
-}
-
-type caskData struct {
-	Version     string
-	DarwinARM64 string
-	DarwinAMD64 string
 }
 
 func ParseChecksums(reader io.Reader) (map[string]string, error) {
@@ -45,6 +39,9 @@ func ParseChecksums(reader io.Reader) (map[string]string, error) {
 		if !validChecksum(fields[0]) {
 			return nil, fmt.Errorf("invalid SHA-256 checksum for %s", fields[1])
 		}
+		if _, exists := checksums[fields[1]]; exists {
+			return nil, fmt.Errorf("duplicate checksum for %s", fields[1])
+		}
 		checksums[fields[1]] = fields[0]
 	}
 	if err := scanner.Err(); err != nil {
@@ -54,11 +51,23 @@ func ParseChecksums(reader io.Reader) (map[string]string, error) {
 }
 
 func Render(version string, checksums map[string]string) ([]byte, error) {
-	required := []string{darwinARM64, darwinAMD64, linuxARM64, linuxAMD64}
-	if err := validateRelease(version, checksums, required); err != nil {
-		return nil, err
+	return render(formulaTemplate, version, checksums, darwinARM64, darwinAMD64, linuxARM64, linuxAMD64)
+}
+
+func RenderCask(version string, checksums map[string]string) ([]byte, error) {
+	return render(caskTemplate, version, checksums, darwinARM64, darwinAMD64)
+}
+
+func render(tmpl *template.Template, version string, checksums map[string]string, required ...string) ([]byte, error) {
+	if !versionPattern.MatchString(version) {
+		return nil, fmt.Errorf("invalid release version %q", version)
 	}
-	data := formulaData{
+	for _, name := range required {
+		if !validChecksum(checksums[name]) {
+			return nil, fmt.Errorf("missing or invalid checksum for %s", name)
+		}
+	}
+	data := packageData{
 		Version:     version,
 		DarwinARM64: checksums[darwinARM64],
 		DarwinAMD64: checksums[darwinAMD64],
@@ -66,39 +75,10 @@ func Render(version string, checksums map[string]string) ([]byte, error) {
 		LinuxAMD64:  checksums[linuxAMD64],
 	}
 	var output bytes.Buffer
-	if err := formulaTemplate.Execute(&output, data); err != nil {
-		return nil, fmt.Errorf("render formula: %w", err)
+	if err := tmpl.Execute(&output, data); err != nil {
+		return nil, fmt.Errorf("render %s: %w", tmpl.Name(), err)
 	}
 	return output.Bytes(), nil
-}
-
-func RenderCask(version string, checksums map[string]string) ([]byte, error) {
-	required := []string{darwinARM64, darwinAMD64}
-	if err := validateRelease(version, checksums, required); err != nil {
-		return nil, err
-	}
-	data := caskData{
-		Version:     version,
-		DarwinARM64: checksums[darwinARM64],
-		DarwinAMD64: checksums[darwinAMD64],
-	}
-	var output bytes.Buffer
-	if err := caskTemplate.Execute(&output, data); err != nil {
-		return nil, fmt.Errorf("render cask: %w", err)
-	}
-	return output.Bytes(), nil
-}
-
-func validateRelease(version string, checksums map[string]string, required []string) error {
-	if !versionPattern.MatchString(version) {
-		return fmt.Errorf("invalid release version %q", version)
-	}
-	for _, name := range required {
-		if !validChecksum(checksums[name]) {
-			return fmt.Errorf("missing or invalid checksum for %s", name)
-		}
-	}
-	return nil
 }
 
 func validChecksum(value string) bool {

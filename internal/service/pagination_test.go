@@ -46,7 +46,7 @@ func TestCollectionServicesMapPaginationMetadata(t *testing.T) {
 					return
 				}
 				if r.URL.Query().Get("listOptions.continue") != cursor || r.URL.Query().Get("listOptions.limit") != "1" {
-					t.Fatalf("service changed cursor or limit: %#v", r.URL.Query())
+					t.Errorf("service changed cursor or limit: %#v", r.URL.Query())
 				}
 				_, _ = fmt.Fprintf(w, `{"metadata":{"continue":"next"},"items":[%s]}`, test.item)
 			}))
@@ -126,7 +126,7 @@ func TestCollectionServicesApplyDocumentedInternalDefaults(t *testing.T) {
 					return
 				}
 				if got := r.URL.Query().Get("listOptions.limit"); got != test.wantLimit {
-					t.Fatalf("default limit: got %q want %q", got, test.wantLimit)
+					t.Errorf("default limit: got %q want %q", got, test.wantLimit)
 				}
 				_, _ = w.Write([]byte(`{"items":[]}`))
 			}))
@@ -142,7 +142,7 @@ func TestCollectionServicesApplyDocumentedInternalDefaults(t *testing.T) {
 func TestCollectionServiceTreatsInternalZeroLimitAsDefault(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("listOptions.limit"); got != "50" {
-			t.Fatalf("internal zero did not use default: %q", got)
+			t.Errorf("internal zero did not use default: %q", got)
 		}
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))

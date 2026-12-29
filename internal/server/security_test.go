@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +26,6 @@ import (
 
 	genargo "github.com/CaliLuke/go-argo-mcp/gen/argo"
 	mcpargo "github.com/CaliLuke/go-argo-mcp/gen/mcp_argo"
-	"github.com/CaliLuke/go-argo-mcp/internal/observability"
 )
 
 type capturedLogExporter struct {
@@ -45,10 +47,10 @@ func (*capturedLogExporter) ForceFlush(context.Context) error { return nil }
 type exportingTelemetry struct{}
 
 func (*exportingTelemetry) IsEnabled() bool { return true }
-func (*exportingTelemetry) HTTPMiddleware(name string, mode loomotel.HTTPMetricMode) func(http.Handler) http.Handler {
-	return (&observability.Runtime{Enabled: true}).HTTPMiddleware(name, mode)
+func (*exportingTelemetry) HTTPMiddleware() func(http.Handler) http.Handler {
+	return loomotel.HTTPMiddleware(loomotel.HTTPConfig{ServiceName: genargo.ServiceName})
 }
-func (*exportingTelemetry) WrapHTTPClient(client *http.Client, _ string, _ loomotel.HTTPMetricMode) *http.Client {
+func (*exportingTelemetry) WrapArgoClient(client *http.Client) *http.Client {
 	return client
 }
 func (*exportingTelemetry) Emit(ctx context.Context, name, body string, attrs ...attribute.KeyValue) {
@@ -117,6 +119,9 @@ func TestHTTPPolicyConfiguration(t *testing.T) {
 		{"zone", Config{Addr: "[fe80::1%eth0]:8080", AuthToken: "secret"}, true},
 		{"trailing dot", Config{Addr: "localhost.:8080"}, true},
 		{"host scheme", Config{Addr: "127.0.0.1:8080", AllowedHosts: []string{"https://localhost:8080"}}, true},
+		{"allow list missing host", Config{Addr: ":8080", AuthToken: "secret", AllowedHosts: []string{":8080"}}, true},
+		{"bracketed DNS", Config{Addr: "[localhost]:8080"}, true},
+		{"empty origin port", Config{Addr: "127.0.0.1:8080", AllowedOrigins: []string{"https://proxy.example:"}}, true},
 		{"origin slash", Config{Addr: "127.0.0.1:8080", AllowedOrigins: []string{"https://proxy.example/"}}, true},
 		{"origin empty query", Config{Addr: "127.0.0.1:8080", AllowedOrigins: []string{"https://proxy.example?"}}, true},
 		{"origin empty fragment", Config{Addr: "127.0.0.1:8080", AllowedOrigins: []string{"https://proxy.example#"}}, true},
@@ -186,8 +191,8 @@ func TestOriginIsCanonicalBeforeSDKConstruction(t *testing.T) {
 
 func TestInstrumentedRequestPreservesHandlerQuery(t *testing.T) {
 	var query string
-	runtime := &countingTelemetry{}
-	h := instrumentedHTTPHandler(runtime, "", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { query = r.URL.RawQuery }))
+	runtime := &exportingTelemetry{}
+	h := instrumentedHTTPHandler(runtime, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { query = r.URL.RawQuery }))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://example.test/rpc?cursor=next", nil))
 	if query != "cursor=next" {
 		t.Fatalf("handler query = %q, want original query", query)
@@ -292,7 +297,7 @@ func TestRejectedArgoBaseURLDoesNotEchoCredentials(t *testing.T) {
 			t.Fatalf("error leaked credential: %v", err)
 		}
 	}
-	for _, raw := range []string{"https://argo.example?", "https://argo.example#"} {
+	for _, raw := range []string{"argo.example", "http://:8080", "ftp://argo.example", "https://argo.example?", "https://argo.example#"} {
 		if _, err := newApplication(context.Background(), Config{Transport: TransportHTTP, Addr: "127.0.0.1:8080", ArgoBaseURL: raw}, deps); err == nil {
 			t.Fatalf("explicit empty query/fragment accepted: %q", raw)
 		}
@@ -391,5 +396,80 @@ func TestProductionHTTPPathsExportNoCredentialValues(t *testing.T) {
 	for i := range records {
 		assertSafe(records[i].Body().String())
 		records[i].WalkAttributes(func(attr attribute.KeyValue) bool { assertSafe(attr.Value.String()); return true })
+	}
+}
+
+func TestTelemetryPreservesArgoTLSAndOmitsQueries(t *testing.T) {
+	const cursor = "private-cursor"
+	const selector = "app=private-selector"
+	tracer, logger, propagator := otel.GetTracerProvider(), otel.GetLoggerProvider(), otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(tracer)
+		otel.SetLoggerProvider(logger)
+		otel.SetTextMapPropagator(propagator)
+	})
+	var exported atomic.Bool
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test") != "key=value" {
+			t.Error("collector missing configured header")
+		}
+		if r.URL.Path == "/v1/traces" {
+			var body io.Reader = r.Body
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				reader, err := gzip.NewReader(body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer reader.Close()
+				body = reader
+			}
+			data, err := io.ReadAll(body)
+			if err != nil || !bytes.Contains(data, []byte("GET argo-api")) {
+				t.Errorf("missing Argo span: %v", err)
+			}
+			if bytes.Contains(data, []byte(cursor)) || bytes.Contains(data, []byte("private-selector")) {
+				t.Error("Argo query leaked into exported trace")
+			}
+			exported.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	defer collector.Close()
+	argo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("listOptions.continue") != cursor || q.Get("listOptions.labelSelector") != selector {
+			t.Error("Argo did not receive the original query")
+		}
+		if r.TLS.ServerName != "argo.test" || r.Header.Get("traceparent") == "" {
+			t.Error("missing Argo SNI or trace context")
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer argo.Close()
+	t.Setenv("OTEL_ENABLED", "true")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "X-Test=key=value")
+	deps := defaultDependencies()
+	var service genargo.Service
+	deps.newSDKServer = func(s genargo.Service, _ *mcpargo.SDKServerOptions) (*mcpargo.SDKServer, error) {
+		service = s
+		return &mcpargo.SDKServer{}, nil
+	}
+	app, err := newApplication(t.Context(), Config{
+		Transport: TransportStdio, DefaultNamespace: "ci",
+		ArgoBaseURL: argo.URL, ArgoTLSServerName: "argo.test", ArgoInsecureSkipVerify: true,
+	}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ListWorkflows(t.Context(), &genargo.ListWorkflowsPayload{Continue: new(cursor), LabelSelector: new(selector)}); err != nil {
+		t.Error(err)
+	}
+	if err := app.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !exported.Load() {
+		t.Error("shutdown did not flush Argo trace")
 	}
 }

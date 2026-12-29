@@ -22,8 +22,6 @@ permissions:
 
 jobs:
   publish-homebrew:
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Validate release tag
@@ -39,9 +37,9 @@ jobs:
         with:
           ref: main
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.5"
+          go-version-file: go.mod
           cache: true
 
       - name: Verify release and render packages

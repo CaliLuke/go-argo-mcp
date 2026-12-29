@@ -64,3 +64,15 @@ func TestGetResourceSpecRejectsUnsafeNameBeforeIO(t *testing.T) {
 		t.Fatalf("err=%v calls=%d", err, calls.Load())
 	}
 }
+
+func TestCronSectionsUseOnlyNestedWorkflowSpec(t *testing.T) {
+	for _, spec := range []string{
+		`{"arguments":{"outer":"ignored"},"workflowSpec":{}}`,
+		`{"arguments":{"outer":"ignored"}}`,
+	} {
+		got, err := selectResourceSpec([]byte(spec), "cron_workflow", "arguments", "")
+		if err != nil || string(got) != "{}" {
+			t.Errorf("cron arguments = %s, err = %v", got, err)
+		}
+	}
+}

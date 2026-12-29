@@ -419,7 +419,7 @@ Configuration references: [Codex MCP commands](https://learn.chatgpt.com/docs/de
 | `ARGO_MCP_ALLOW_UNAUTHENTICATED` | `false` | Explicitly acknowledge that a non-loopback listener is authenticated by a trusted proxy or mesh |
 | `ARGO_MCP_ALLOWED_HOSTS` | bind-derived | Comma-separated exact request authorities, each with an explicit port |
 | `ARGO_MCP_ALLOWED_ORIGINS` | none | Comma-separated exact HTTP(S) origins accepted in addition to the direct origin |
-| `ARGO_BASE_URL` | required | Argo Server API base URL |
+| `ARGO_BASE_URL` | required | Argo Server HTTP(S) base URL without credentials, query strings, or fragments |
 | `ARGO_NAMESPACE` | `default` | Namespace used when a tool omits one |
 | `KUBERNETES_API_URL` | unset | Optional Kubernetes API endpoint for pod diagnostics |
 | `KUBERNETES_TOKEN` | unset | Optional Kubernetes bearer token; separate from Argo credentials |
@@ -456,8 +456,11 @@ and `restart_successful` value. A termination token also binds the reason.
 | `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Use insecure OTLP transport for a host-and-port endpoint |
 | `OTEL_EXPORTER_OTLP_HEADERS` | empty | Comma-separated OTLP headers |
 
-Audit arguments redact keys containing `token`, `password`, or `secret`. Audit
-records replace lint manifests with `REDACTED`. For template submission,
+Audit records use `DENIED` for write requests blocked by policy, `ERROR` for
+failed tool calls and `SUCCESS` for completed calls, including previews.
+Outbound HTTP traces omit Argo query strings. Audit records redact continuation
+tokens and keys containing `token`, `password`, or `secret`. They replace lint
+manifests with `[REDACTED]`. For template submission,
 resubmission, and CronWorkflow triggers, they retain only sorted parameter names
 and the parameter count. They never retain parameter values. Response summaries
 retain only status, count, namespace, and name. Workflow logs and confirmation
@@ -465,7 +468,7 @@ tokens are not written to the audit file.
 
 ## Agent safety model
 
-- Read-only tools work with the defaults.
+- Read-only tools work with the defaults. Use exact Kubernetes resource names. Aliases such as `@latest` are rejected.
 - `toggle_cron_suspension`, `submit_workflow_template`, `suspend_workflow`, `resume_workflow`, `resubmit_workflow`, and `trigger_cron_workflow` require `MCP_ALLOW_MUTATIONS=true`.
 - `retry_workflow` and `terminate_workflow` require both `MCP_ALLOW_MUTATIONS=true` and `MCP_ALLOW_DESTRUCTIVE=true`.
 - `retry_workflow` defaults to preview mode. Only an explicit `dry_run: false` can dispatch the retry.
@@ -515,7 +518,7 @@ Host entries are exact authorities such as `mcp.internal.example:443`. Origin en
 
 The Loom design remains the MCP contract source of truth. The Argo HTTP client
 uses a small generated projection of the pinned Argo Workflows v3.7.3 Swagger
-schema. Generate both sets of models with:
+schema. The generation command uses the Loom CLI version from `go.mod`.
 
 ```bash
 make generate
@@ -568,7 +571,7 @@ requires the CLI version and MCP initialization identity to match. Use the same
 check on a downloaded release binary:
 
 ```sh
-go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.4
+go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.5
 ```
 
 Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows. The release workflow then renders a checksummed macOS cask and multi-platform formula with `cmd/render-homebrew-formula` and commits both to `CaliLuke/homebrew-tap`. The repository must define a `HOMEBREW_TAP_GITHUB_TOKEN` Actions secret. Use a fine-grained personal access token limited to the `CaliLuke/homebrew-tap` repository with Contents read and write permission and Metadata read permission.
@@ -576,7 +579,7 @@ Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows
 If the binary release succeeded but Homebrew package publication failed, publish the existing release again with:
 
 ```bash
-gh workflow run publish-homebrew.yml -f tag=v0.2.0
+gh workflow run publish-homebrew.yml -f tag=v0.3.5
 ```
 
 This recovery workflow downloads the existing release checksums and does not rebuild or replace the binary release.

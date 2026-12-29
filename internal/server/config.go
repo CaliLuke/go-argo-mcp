@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -99,9 +100,6 @@ func ConfigFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			cfg.AuthToken = value
 		}
 		if value, ok := lookup("ARGO_MCP_ALLOW_UNAUTHENTICATED"); ok {
-			if value == "" || strings.TrimSpace(value) != value {
-				return Config{}, fmt.Errorf("invalid ARGO_MCP_ALLOW_UNAUTHENTICATED")
-			}
 			parsed, err := strconv.ParseBool(value)
 			if err != nil {
 				return Config{}, fmt.Errorf("invalid ARGO_MCP_ALLOW_UNAUTHENTICATED")
@@ -151,9 +149,9 @@ func envBool(lookup func(string) (string, bool), key string, fallback bool) bool
 }
 
 func envDurationSeconds(lookup func(string) (string, bool), key string, fallback int) time.Duration {
-	seconds, err := strconv.Atoi(envValue(lookup, key))
-	if err != nil || seconds <= 0 {
-		seconds = fallback
+	seconds, err := strconv.ParseInt(envValue(lookup, key), 10, 64)
+	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
+		seconds = int64(fallback)
 	}
 	return time.Duration(seconds) * time.Second
 }

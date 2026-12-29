@@ -68,7 +68,7 @@ func TestGetCronHistoryPreservesCursorAndSortsReturnedPage(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"metadata":{"continue":"later"},"items":[` +
 			`{"metadata":{"name":"older"},"status":{"startedAt":"2026-01-01T00:00:00Z"}},` +
-			`{"metadata":{"name":"newer"},"status":{"startedAt":"2026-01-02T00:00:00Z"}}]}`))
+			`{"metadata":{"name":"newer"},"status":{"startedAt":"2025-12-31T23:30:00-01:00"}}]}`))
 	}))
 	defer server.Close()
 	page, err := New(Config{BaseURL: server.URL}).GetCronHistory(context.Background(), "argo-ci", "nightly", 2, cursor)
@@ -157,8 +157,8 @@ func TestListWorkflowsComposesCanonicalPhaseWithExistingLabels(t *testing.T) {
 	}))
 	defer server.Close()
 
-	page, err := New(Config{BaseURL: server.URL}).listWorkflows(
-		context.Background(), "argo-ci", WorkflowFilters{Status: "FAILED", LabelSelector: "workflows.argoproj.io/cron-workflow=nightly"}, 1, "", defaultHistoryLimit,
+	page, err := New(Config{BaseURL: server.URL}).ListWorkflows(
+		context.Background(), "argo-ci", WorkflowFilters{Status: "FAILED", LabelSelector: "workflows.argoproj.io/cron-workflow=nightly"}, 1, "",
 	)
 	if err != nil || !slices.Equal(names(page.Items), []string{"nightly-001"}) {
 		t.Fatalf("combined selector result: page=%#v err=%v", page, err)

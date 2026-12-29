@@ -35,7 +35,7 @@ func TestRetryRequiresBothFlagsAndExplicitFalse(t *testing.T) {
 	}
 	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: false}})
 	preview, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build"})
-	if err != nil || preview.Status != "dry_run" || calls.Load() != 0 {
+	if err != nil || preview.Status != "dry_run" || preview.ConfirmationToken != nil || preview.Instructions == nil || strings.Contains(*preview.Instructions, "token") || calls.Load() != 0 {
 		t.Fatalf("preview=%#v calls=%d err=%v", preview, calls.Load(), err)
 	}
 	if _, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build", DryRun: &dry}); err != nil {

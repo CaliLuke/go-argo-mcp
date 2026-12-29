@@ -4,18 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	mcpargo "github.com/CaliLuke/go-argo-mcp/gen/mcp_argo"
-	"github.com/CaliLuke/go-argo-mcp/internal/argoapi"
-	"github.com/CaliLuke/go-argo-mcp/internal/service"
 )
 
 const integrationCursor = "  opaque+/=?& token\t"
@@ -58,7 +56,7 @@ func TestLiveWorkflowListComposesFiltersAcrossPages(t *testing.T) {
 	defer argo.Close()
 
 	ctx := testContext(t)
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	args := map[string]any{"status": "Running", "label_selector": labelSelector, "name_prefix": "build-", "limit": 1}
 	first := callCollectionTool(t, ctx, session, "list_workflows", args)
 	assertCollectionPage(t, first, "workflows", 1, true, integrationCursor)
@@ -118,7 +116,7 @@ func TestCollectionToolSchemasAndPageSequences(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 
 	listed, err := session.ListTools(ctx, nil)
 	if err != nil {
@@ -149,17 +147,17 @@ func TestCollectionToolSchemasAndPageSequences(t *testing.T) {
 			if err != nil || !strings.Contains(string(schema), test.defaultText) || !strings.Contains(string(schema), defaultJSON) || !strings.Contains(string(schema), `"minimum":1`) || !strings.Contains(string(schema), `"maximum":200`) || !strings.Contains(string(schema), `"continue"`) {
 				t.Fatalf("pagination schema mismatch: %s err=%v", schema, err)
 			}
-			firstArgs := cloneArgs(test.baseArgs)
+			firstArgs := maps.Clone(test.baseArgs)
 			firstArgs["limit"] = 1
 			first := callCollectionTool(t, ctx, session, test.name, firstArgs)
 			assertCollectionPage(t, first, test.arrayField, 1, true, integrationCursor)
 
-			laterArgs := cloneArgs(firstArgs)
+			laterArgs := maps.Clone(firstArgs)
 			laterArgs["continue"] = integrationCursor
 			later := callCollectionTool(t, ctx, session, test.name, laterArgs)
 			assertCollectionPage(t, later, test.arrayField, 1, false, "")
 
-			emptyArgs := cloneArgs(firstArgs)
+			emptyArgs := maps.Clone(firstArgs)
 			emptyArgs["continue"] = "empty"
 			empty := callCollectionTool(t, ctx, session, test.name, emptyArgs)
 			assertCollectionPage(t, empty, test.arrayField, 0, false, "")
@@ -177,9 +175,7 @@ func TestCollectionToolsRejectExplicitInvalidLimitsBeforeArgo(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer argo.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	tools := []struct {
 		name string
 		args map[string]any
@@ -190,22 +186,14 @@ func TestCollectionToolsRejectExplicitInvalidLimitsBeforeArgo(t *testing.T) {
 		{"list_cluster_workflow_templates", map[string]any{}},
 		{"get_cron_history", map[string]any{"name": "nightly"}},
 	}
-	for _, limit := range []int{0, -1, 201} {
+	for _, limit := range []any{0, -1, 201, nil} {
 		for _, tool := range tools {
-			args := cloneArgs(tool.args)
+			args := maps.Clone(tool.args)
 			args["limit"] = limit
-			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.name, Arguments: args})
-			if err == nil && !result.IsError {
-				t.Fatalf("%s accepted explicit limit %d: %#v", tool.name, limit, result.StructuredContent)
+			result := callTool(t, session, tool.name, args)
+			if !result.IsError {
+				t.Fatalf("%s accepted explicit limit %v: %#v", tool.name, limit, result.StructuredContent)
 			}
-		}
-	}
-	for _, tool := range tools {
-		args := cloneArgs(tool.args)
-		args["limit"] = nil
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.name, Arguments: args})
-		if err == nil && !result.IsError {
-			t.Fatalf("%s accepted explicit null limit: %#v", tool.name, result.StructuredContent)
 		}
 	}
 	if argoCalls.Load() != 0 {
@@ -220,7 +208,7 @@ func TestArchivedToolRejectsBackendOverReturn(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_archived_workflows", Arguments: map[string]any{"limit": 1}})
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("over-return result=%#v err=%v", result, err)
@@ -239,7 +227,7 @@ func TestOptionalCollectionToolsAcceptNormalizedEmptyArguments(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	tools := []string{"list_workflows", "list_cron_workflows", "list_workflow_templates", "list_cluster_workflow_templates"}
 	inputs := []struct {
 		name string
@@ -284,7 +272,7 @@ func TestCronHistoryToolAppliesOmittedLimitDefault(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_cron_history", Arguments: map[string]any{"name": "nightly"}})
 	if err != nil || result.IsError {
 		t.Fatalf("omitted history limit failed: result=%#v err=%v", result, err)
@@ -305,7 +293,7 @@ func TestCollectionRecoveryExamplesAreValidInputs(t *testing.T) {
 	defer argo.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	tools := map[string]int{"list_workflows": 50, "list_cron_workflows": 50, "list_workflow_templates": 50, "list_cluster_workflow_templates": 50, "get_cron_history": 10}
 	for tool, defaultLimit := range tools {
 		t.Run(tool, func(t *testing.T) {
@@ -335,50 +323,19 @@ func TestCollectionRecoveryExamplesAreValidInputs(t *testing.T) {
 	}
 }
 
-func newPaginationSession(t *testing.T, ctx context.Context, argoURL string) *mcp.ClientSession {
-	t.Helper()
-	svc := service.NewArgoService(service.ArgoServiceConfig{
-		Client:           argoapi.New(argoapi.Config{BaseURL: argoURL}),
-		DefaultNamespace: "argo-ci",
-	})
-	server, err := mcpargo.NewSDKServer(svc, &mcpargo.SDKServerOptions{Adapter: &mcpargo.MCPAdapterOptions{
-		StructuredStreamJSON: true,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpServer := httptest.NewServer(server.Handler)
-	t.Cleanup(httpServer.Close)
-	client := mcp.NewClient(&mcp.Implementation{Name: "pagination-test", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL, HTTPClient: &http.Client{Timeout: 5 * time.Second}, DisableStandaloneSSE: true}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
-}
-
 func callCollectionTool(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string, args map[string]any) map[string]any {
 	t.Helper()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil || result.IsError {
 		t.Fatalf("%s failed: result=%#v err=%v", name, result, err)
 	}
-	encoded, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var output map[string]any
-	if err := json.Unmarshal(encoded, &output); err != nil {
-		t.Fatal(err)
-	}
-	return output
+	return structuredMap(t, result)
 }
 
 func assertCollectionPage(t *testing.T, output map[string]any, field string, count int, hasMore bool, cursor string) {
 	t.Helper()
 	items, ok := output[field].([]any)
-	if !ok || len(items) != count || output["count"] != float64(count) || output["has_more"] != hasMore {
+	if !ok || len(items) != count || output["count"] != json.Number(strconv.Itoa(count)) || output["has_more"] != hasMore {
 		t.Fatalf("unexpected collection output: %#v", output)
 	}
 	if cursor == "" {
@@ -388,12 +345,4 @@ func assertCollectionPage(t *testing.T, output map[string]any, field string, cou
 	} else if output["continue"] != cursor {
 		t.Fatalf("cursor changed: %#v", output)
 	}
-}
-
-func cloneArgs(source map[string]any) map[string]any {
-	clone := make(map[string]any, len(source)+2)
-	for key, value := range source {
-		clone[key] = value
-	}
-	return clone
 }

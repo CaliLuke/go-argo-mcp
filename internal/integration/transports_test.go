@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -524,13 +526,9 @@ func callTool(t *testing.T, session *mcp.ClientSession, name string, args map[st
 
 func structuredMap(t *testing.T, result *mcp.CallToolResult) map[string]any {
 	t.Helper()
-	encoded, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var value map[string]any
-	if err := json.Unmarshal(encoded, &value); err != nil {
-		t.Fatal(err)
+	value, ok := result.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("expected structured object, got %T", result.StructuredContent)
 	}
 	return value
 }
@@ -670,13 +668,33 @@ func assertChildRead(t *testing.T, session *mcp.ClientSession) {
 	}
 }
 
-func buildBinary(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "go-argo-mcp")
+var binaryDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "go-argo-mcp-tests-*")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	binaryDir = dir
+	m.Run()
+}
+
+var buildOnce = sync.OnceValues(func() (string, error) {
+	path := filepath.Join(binaryDir, "go-argo-mcp")
 	cmd := exec.Command("go", "build", "-o", path, "./cmd/go-argo-mcp")
 	cmd.Dir = filepath.Join("..", "..")
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build binary: %v\n%s", err, output)
+		return "", fmt.Errorf("build binary: %w\n%s", err, output)
+	}
+	return path, nil
+})
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	path, err := buildOnce()
+	if err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -685,7 +703,7 @@ func cleanEnv(values map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+len(values))
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "MCPGODEBUG" && !strings.HasPrefix(key, "ARGO_") && !strings.HasPrefix(key, "MCP_") && !strings.HasPrefix(key, "OTEL_") {
+		if key != "MCPGODEBUG" && !strings.HasPrefix(key, "KUBERNETES_") && !strings.HasPrefix(key, "ARGO_") && !strings.HasPrefix(key, "MCP_") && !strings.HasPrefix(key, "OTEL_") {
 			env = append(env, item)
 		}
 	}

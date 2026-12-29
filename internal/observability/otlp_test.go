@@ -84,7 +84,7 @@ func exportTestSignals(t *testing.T, endpoint, protocol string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	runtime, err := Start(ctx, ConfigFromEnv("otlp-test", "1"))
+	runtime, err := Start(ctx, "otlp-test", "1")
 	if err != nil {
 		t.Fatal(err)
 	}

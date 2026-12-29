@@ -44,7 +44,7 @@ func TestReadWorkflowArtifactReturnsBoundedDeclaredText(t *testing.T) {
 		case "/artifact-files/argo-ci/workflows/build/node-1/outputs/report":
 			_, _ = w.Write([]byte("abcdef"))
 		default:
-			t.Fatalf("unexpected request: %s", r.URL.Path)
+			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()
@@ -65,7 +65,7 @@ func TestReadWorkflowArtifactArchiveUsesUIDRouteAndChecksName(t *testing.T) {
 		case "/api/v1/archived-workflows/archive-1":
 			_, _ = w.Write([]byte(`{"metadata":{"name":"different","namespace":"argo-ci","uid":"archive-1"},"status":{"nodes":{}}}`))
 		default:
-			t.Fatalf("unexpected request: %s", r.URL.Path)
+			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()
@@ -84,7 +84,7 @@ func TestReadWorkflowArtifactRejectsContinuationBeyondMaximumOffset(t *testing.T
 		case "/artifact-files/argo-ci/workflows/build/node-1/outputs/report":
 			_, _ = w.Write(bytes.Repeat([]byte{'a'}, 16777224))
 		default:
-			t.Fatalf("unexpected request: %s", r.URL.Path)
+			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()

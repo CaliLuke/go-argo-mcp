@@ -16,7 +16,7 @@ import (
 
 // GetArchivedWorkflowMCPInput preserves JSON field presence before service conversion.
 type GetArchivedWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Archive UID
 	UID *string `json:"uid"`
@@ -68,7 +68,7 @@ type GetResourceSpecMCPInput struct {
 
 // GetWorkflowArtifactsMCPInput preserves JSON field presence before service conversion.
 type GetWorkflowArtifactsMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -84,7 +84,7 @@ type GetWorkflowArtifactsMCPInput struct {
 
 // GetWorkflowEventsMCPInput preserves JSON field presence before service conversion.
 type GetWorkflowEventsMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -132,7 +132,7 @@ type GetWorkflowMCPInput struct {
 
 // GetWorkflowNodesMCPInput preserves JSON field presence before service conversion.
 type GetWorkflowNodesMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -150,7 +150,7 @@ type GetWorkflowNodesMCPInput struct {
 
 // GetWorkflowPodDiagnosticsMCPInput preserves JSON field presence before service conversion.
 type GetWorkflowPodDiagnosticsMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -172,7 +172,7 @@ type GetWorkflowTemplateMCPInput struct {
 
 // LintWorkflowMCPInput preserves JSON field presence before service conversion.
 type LintWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Complete Workflow JSON object, maximum 256 KiB
 	ManifestJSON *string `json:"manifest_json"`
@@ -191,7 +191,7 @@ type LintWorkflowTemplateMCPInput struct {
 
 // ListArchivedWorkflowsMCPInput preserves JSON field presence before service conversion.
 type ListArchivedWorkflowsMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional Kubernetes label selector
 	LabelSelector *string `json:"label_selector,omitzero"`
@@ -243,7 +243,7 @@ type ListWorkflowTemplatesMCPInput struct {
 
 // ListWorkflowsMCPInput preserves JSON field presence before service conversion.
 type ListWorkflowsMCPInput struct {
-	// Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional workflow status filter
 	Status *string `json:"status,omitzero"`
@@ -260,7 +260,7 @@ type ListWorkflowsMCPInput struct {
 
 // ReadWorkflowArtifactMCPInput preserves JSON field presence before service conversion.
 type ReadWorkflowArtifactMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -280,7 +280,7 @@ type ReadWorkflowArtifactMCPInput struct {
 
 // ResubmitWorkflowMCPInput preserves JSON field presence before service conversion.
 type ResubmitWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Source workflow name
 	Name *string `json:"name"`
@@ -292,7 +292,7 @@ type ResubmitWorkflowMCPInput struct {
 
 // ResumeWorkflowMCPInput preserves JSON field presence before service conversion.
 type ResumeWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -314,7 +314,7 @@ type RetryWorkflowMCPInput struct {
 
 // SubmitWorkflowTemplateMCPInput preserves JSON field presence before service conversion.
 type SubmitWorkflowTemplateMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Source template name
 	TemplateName *string `json:"template_name"`
@@ -326,7 +326,7 @@ type SubmitWorkflowTemplateMCPInput struct {
 
 // SuspendWorkflowMCPInput preserves JSON field presence before service conversion.
 type SuspendWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -358,7 +358,7 @@ type ToggleCronSuspensionMCPInput struct {
 
 // TriggerCronWorkflowMCPInput preserves JSON field presence before service conversion.
 type TriggerCronWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// CronWorkflow name
 	Name *string `json:"name"`
@@ -368,7 +368,7 @@ type TriggerCronWorkflowMCPInput struct {
 
 // WaitWorkflowMCPInput preserves JSON field presence before service conversion.
 type WaitWorkflowMCPInput struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
@@ -390,7 +390,7 @@ func decodeListWorkflowsPayload(raw jsontext.Value) (out *argo.ListWorkflowsPayl
 	if err = validateMCPPayloadEnum(fields, "status", true, "Running", "Succeeded", "Failed", "Pending", "Error"); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token returned by a previous call; replay with the same filters and limit\"},\"label_selector\":{\"type\":\"string\",\"description\":\"Optional Kubernetes label selector, combined with status\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum number of workflows to return; defaults to 50 when omitted\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name_prefix\":{\"type\":\"string\",\"description\":\"Optional case-sensitive literal workflow name prefix\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE\"},\"status\":{\"type\":\"string\",\"description\":\"Optional workflow status filter\",\"enum\":[\"Running\",\"Succeeded\",\"Failed\",\"Pending\",\"Error\"]}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token returned by a previous call; replay with the same filters and limit\"},\"label_selector\":{\"type\":\"string\",\"description\":\"Optional Kubernetes label selector, combined with status\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum number of workflows to return; defaults to 50 when omitted\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name_prefix\":{\"type\":\"string\",\"description\":\"Optional case-sensitive literal workflow name prefix\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"status\":{\"type\":\"string\",\"description\":\"Optional workflow status filter\",\"enum\":[\"Running\",\"Succeeded\",\"Failed\",\"Pending\",\"Error\"]}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ListWorkflowsPayload{
@@ -735,7 +735,7 @@ func decodeGetWorkflowNodesPayload(raw jsontext.Value) (out *argo.GetWorkflowNod
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum nodes; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Optional exact node ID\"},\"offset\":{\"type\":\"integer\",\"description\":\"Zero-based offset\",\"default\":0,\"minimum\":0,\"maximum\":9223372036854775807},\"phase\":{\"type\":\"string\",\"description\":\"Optional exact node phase\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum nodes; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Optional exact node ID\"},\"offset\":{\"type\":\"integer\",\"description\":\"Zero-based offset\",\"default\":0,\"minimum\":0,\"maximum\":9223372036854775807},\"phase\":{\"type\":\"string\",\"description\":\"Optional exact node phase\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetWorkflowNodesPayload{
@@ -772,7 +772,7 @@ func decodeGetWorkflowEventsPayload(raw jsontext.Value) (out *argo.GetWorkflowEv
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"duration_seconds\":{\"type\":\"integer\",\"description\":\"Observation duration in seconds; defaults to 2\",\"default\":2,\"minimum\":1,\"maximum\":10},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum observed events; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"duration_seconds\":{\"type\":\"integer\",\"description\":\"Observation duration in seconds; defaults to 2\",\"default\":2,\"minimum\":1,\"maximum\":10},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum observed events; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetWorkflowEventsPayload{
@@ -799,7 +799,7 @@ func decodeListArchivedWorkflowsPayload(raw jsontext.Value) (out *argo.ListArchi
 	if err = decodeMCPPayloadStrict(raw, &in); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token\"},\"label_selector\":{\"type\":\"string\",\"description\":\"Optional Kubernetes label selector\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum archived workflows; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name_prefix\":{\"type\":\"string\",\"description\":\"Optional workflow name prefix\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque continuation token\"},\"label_selector\":{\"type\":\"string\",\"description\":\"Optional Kubernetes label selector\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum archived workflows; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name_prefix\":{\"type\":\"string\",\"description\":\"Optional workflow name prefix\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ListArchivedWorkflowsPayload{
@@ -829,7 +829,7 @@ func decodeGetArchivedWorkflowPayload(raw jsontext.Value) (out *argo.GetArchived
 	if err = validateMCPPayloadRequired(fields, "uid", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"uid\"],\"properties\":{\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"uid\":{\"type\":\"string\",\"description\":\"Archive UID\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"uid\"],\"properties\":{\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"uid\":{\"type\":\"string\",\"description\":\"Archive UID\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetArchivedWorkflowPayload{
@@ -851,7 +851,7 @@ func decodeGetWorkflowArtifactsPayload(raw jsontext.Value) (out *argo.GetWorkflo
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum artifacts; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Optional exact node ID\"},\"offset\":{\"type\":\"integer\",\"description\":\"Zero-based offset\",\"default\":0,\"minimum\":0,\"maximum\":9223372036854775807}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum artifacts; defaults to 50\",\"default\":50,\"minimum\":1,\"maximum\":200},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Optional exact node ID\"},\"offset\":{\"type\":\"integer\",\"description\":\"Zero-based offset\",\"default\":0,\"minimum\":0,\"maximum\":9223372036854775807}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetWorkflowArtifactsPayload{
@@ -896,7 +896,7 @@ func decodeReadWorkflowArtifactPayload(raw jsontext.Value) (out *argo.ReadWorkfl
 	if err = validateMCPPayloadEnum(fields, "direction", false, "inputs", "outputs"); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\",\"node_id\",\"artifact_name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"artifact_name\":{\"type\":\"string\",\"description\":\"Exact declared artifact name\"},\"direction\":{\"type\":\"string\",\"description\":\"Artifact direction\",\"enum\":[\"inputs\",\"outputs\"],\"default\":\"outputs\"},\"max_bytes\":{\"type\":\"integer\",\"description\":\"Maximum bytes to return\",\"default\":65536,\"minimum\":4,\"maximum\":262144},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Exact workflow node ID\"},\"offset_bytes\":{\"type\":\"integer\",\"description\":\"Byte offset\",\"default\":0,\"minimum\":0,\"maximum\":16777216}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\",\"node_id\",\"artifact_name\"],\"properties\":{\"archive_uid\":{\"type\":\"string\",\"description\":\"Archive UID; omit for live workflow data\"},\"artifact_name\":{\"type\":\"string\",\"description\":\"Exact declared artifact name\"},\"direction\":{\"type\":\"string\",\"description\":\"Artifact direction\",\"enum\":[\"inputs\",\"outputs\"],\"default\":\"outputs\"},\"max_bytes\":{\"type\":\"integer\",\"description\":\"Maximum bytes to return\",\"default\":65536,\"minimum\":4,\"maximum\":262144},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"node_id\":{\"type\":\"string\",\"description\":\"Exact workflow node ID\"},\"offset_bytes\":{\"type\":\"integer\",\"description\":\"Byte offset\",\"default\":0,\"minimum\":0,\"maximum\":16777216}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ReadWorkflowArtifactPayload{
@@ -984,7 +984,7 @@ func decodeGetWorkflowPodDiagnosticsPayload(raw jsontext.Value) (out *argo.GetWo
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque Kubernetes continuation token\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum pods\",\"default\":20,\"minimum\":1,\"maximum\":50},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"pod_name\":{\"type\":\"string\",\"description\":\"Optional exact pod name\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"continue\":{\"type\":\"string\",\"description\":\"Opaque Kubernetes continuation token\"},\"limit\":{\"type\":\"integer\",\"description\":\"Maximum pods\",\"default\":20,\"minimum\":1,\"maximum\":50},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"pod_name\":{\"type\":\"string\",\"description\":\"Optional exact pod name\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.GetWorkflowPodDiagnosticsPayload{
@@ -1014,7 +1014,7 @@ func decodeWaitWorkflowPayload(raw jsontext.Value) (out *argo.WaitWorkflowPayloa
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"duration_seconds\":{\"type\":\"integer\",\"description\":\"Maximum wait duration\",\"default\":10,\"minimum\":1,\"maximum\":30},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"poll_interval_seconds\":{\"type\":\"integer\",\"description\":\"Polling interval\",\"default\":2,\"minimum\":1,\"maximum\":5}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"duration_seconds\":{\"type\":\"integer\",\"description\":\"Maximum wait duration\",\"default\":10,\"minimum\":1,\"maximum\":30},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"poll_interval_seconds\":{\"type\":\"integer\",\"description\":\"Polling interval\",\"default\":2,\"minimum\":1,\"maximum\":5}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.WaitWorkflowPayload{
@@ -1048,7 +1048,7 @@ func decodeLintWorkflowPayload(raw jsontext.Value) (out *argo.LintWorkflowPayloa
 	if err = validateMCPPayloadRequired(fields, "manifest_json", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"manifest_json\"],\"properties\":{\"manifest_json\":{\"type\":\"string\",\"description\":\"Complete Workflow JSON object, maximum 256 KiB\",\"maxLength\":262144},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"manifest_json\"],\"properties\":{\"manifest_json\":{\"type\":\"string\",\"description\":\"Complete Workflow JSON object, maximum 256 KiB\",\"maxLength\":262144},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.LintWorkflowPayload{
@@ -1098,7 +1098,7 @@ func decodeSubmitWorkflowTemplatePayload(raw jsontext.Value) (out *argo.SubmitWo
 	if err = validateMCPPayloadRequired(fields, "template_name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"template_name\"],\"properties\":{\"cluster_scope\":{\"type\":\"boolean\",\"description\":\"Submit a ClusterWorkflowTemplate; defaults to false\",\"default\":false},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}},\"template_name\":{\"type\":\"string\",\"description\":\"Source template name\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"template_name\"],\"properties\":{\"cluster_scope\":{\"type\":\"boolean\",\"description\":\"Submit a ClusterWorkflowTemplate; defaults to false\",\"default\":false},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}},\"template_name\":{\"type\":\"string\",\"description\":\"Source template name\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.SubmitWorkflowTemplatePayload{
@@ -1136,7 +1136,7 @@ func decodeSuspendWorkflowPayload(raw jsontext.Value) (out *argo.SuspendWorkflow
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.SuspendWorkflowPayload{
@@ -1158,7 +1158,7 @@ func decodeResumeWorkflowPayload(raw jsontext.Value) (out *argo.ResumeWorkflowPa
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ResumeWorkflowPayload{
@@ -1180,7 +1180,7 @@ func decodeResubmitWorkflowPayload(raw jsontext.Value) (out *argo.ResubmitWorkfl
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"memoized\":{\"type\":\"boolean\",\"description\":\"Reuse successful outputs; defaults to false\",\"default\":false},\"name\":{\"type\":\"string\",\"description\":\"Source workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"memoized\":{\"type\":\"boolean\",\"description\":\"Reuse successful outputs; defaults to false\",\"default\":false},\"name\":{\"type\":\"string\",\"description\":\"Source workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.ResubmitWorkflowPayload{
@@ -1218,7 +1218,7 @@ func decodeTriggerCronWorkflowPayload(raw jsontext.Value) (out *argo.TriggerCron
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"CronWorkflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"CronWorkflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"parameters\":{\"type\":\"object\",\"description\":\"Parameter overrides\",\"additionalProperties\":{\"type\":\"string\"}}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.TriggerCronWorkflowPayload{

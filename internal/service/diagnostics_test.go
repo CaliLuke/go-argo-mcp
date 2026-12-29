@@ -45,7 +45,7 @@ func TestWorkflowNodesFilterSortPageAndTruncate(t *testing.T) {
 	}))
 	defer server.Close()
 	ns := "argo-ci"
-	result, err := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL})}).GetWorkflowNodes(context.Background(), &genargo.GetWorkflowNodesPayload{Namespace: &ns, Name: "build", Phase: strPtr("Running"), Limit: 1})
+	result, err := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL})}).GetWorkflowNodes(context.Background(), &genargo.GetWorkflowNodesPayload{Namespace: &ns, Name: "build", Phase: new("Running"), Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestWorkflowArtifactsFilterBeforePagingAndTrustedLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Total != 1 || result.Count != 1 || result.Artifacts[0].Name != "x" || result.Artifacts[0].DownloadURL == nil || !strings.HasPrefix(*result.Artifacts[0].DownloadURL, server.URL+"/artifact-files/") || strings.Contains(*result.Artifacts[0].DownloadURL, "secret") {
+	if result.Total != 1 || result.Count != 1 || result.Artifacts[0].Name != "x" || result.Artifacts[0].DownloadURL == nil || *result.Artifacts[0].DownloadURL != server.URL+"/artifact-files/argo-ci/workflows/build/a/inputs/x" {
 		t.Fatalf("result=%#v", result)
 	}
 }

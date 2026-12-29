@@ -7,31 +7,30 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-var bearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9\-._~+/]+={0,}$`)
+var bearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9\-._~+/]+=*$`)
 
 type httpSecurityPolicy struct {
-	token          [32]byte
-	auth           bool
-	allowedHosts   map[string]struct{}
-	allowedOrigins map[string]struct{}
-	origins        []string
+	token        [32]byte
+	auth         bool
+	allowedHosts map[string]struct{}
+	origins      []string
 }
 
 func validateBearerToken(value string) error {
-	if value == "" || strings.TrimSpace(value) != value || !bearerTokenPattern.MatchString(value) {
+	if !bearerTokenPattern.MatchString(value) {
 		return fmt.Errorf("invalid bearer token")
 	}
 	return nil
 }
 
 func buildHTTPSecurityPolicy(cfg Config) (*httpSecurityPolicy, error) {
-	host, port, err := splitAuthority(cfg.Addr, true, "")
+	host, port, err := splitAuthority(cfg.Addr, "")
 	if err != nil {
 		return nil, fmt.Errorf("invalid ARGO_MCP_ADDR")
 	}
@@ -42,7 +41,7 @@ func buildHTTPSecurityPolicy(cfg Config) (*httpSecurityPolicy, error) {
 	if !loopback && cfg.AuthToken == "" && !cfg.AllowUnauthenticated {
 		return nil, fmt.Errorf("non-loopback HTTP requires ARGO_MCP_AUTH_TOKEN or ARGO_MCP_ALLOW_UNAUTHENTICATED=true")
 	}
-	p := &httpSecurityPolicy{allowedHosts: map[string]struct{}{}, allowedOrigins: map[string]struct{}{}}
+	p := &httpSecurityPolicy{allowedHosts: map[string]struct{}{}}
 	if cfg.AuthToken != "" {
 		if err := validateBearerToken(cfg.AuthToken); err != nil {
 			return nil, fmt.Errorf("invalid ARGO_MCP_AUTH_TOKEN")
@@ -63,8 +62,8 @@ func buildHTTPSecurityPolicy(cfg Config) (*httpSecurityPolicy, error) {
 		}
 	} else {
 		for _, raw := range cfg.AllowedHosts {
-			h, po, parseErr := splitAuthority(raw, true, "")
-			if parseErr != nil {
+			h, po, parseErr := splitAuthority(raw, "")
+			if parseErr != nil || h == "" {
 				return nil, fmt.Errorf("invalid ARGO_MCP_ALLOWED_HOSTS")
 			}
 			key := net.JoinHostPort(h, po)
@@ -79,56 +78,38 @@ func buildHTTPSecurityPolicy(cfg Config) (*httpSecurityPolicy, error) {
 		if parseErr != nil {
 			return nil, fmt.Errorf("invalid ARGO_MCP_ALLOWED_ORIGINS")
 		}
-		if _, duplicate := p.allowedOrigins[origin]; duplicate {
+		if slices.Contains(p.origins, origin) {
 			return nil, fmt.Errorf("duplicate ARGO_MCP_ALLOWED_ORIGINS entry")
 		}
-		p.allowedOrigins[origin] = struct{}{}
 		p.origins = append(p.origins, origin)
 	}
 	return p, nil
 }
 
-func splitAuthority(raw string, requirePort bool, defaultPort string) (string, string, error) {
-	if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "@/%?#\\") {
+// A bind or allow-list entry requires an explicit port. Direct requests and
+// origins can omit it and use their scheme's default.
+func splitAuthority(raw, defaultPort string) (string, string, error) {
+	if raw == "" || strings.ContainsAny(raw, "@/%?#\\") {
 		return "", "", fmt.Errorf("invalid authority")
+	}
+	if defaultPort != "" && (!strings.Contains(raw, ":") || strings.HasSuffix(raw, "]")) {
+		raw += ":" + defaultPort
 	}
 	host, port, err := net.SplitHostPort(raw)
-	if err != nil && !requirePort {
-		if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
-			host, port, err = strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]"), defaultPort, nil
-		} else {
-			host, port, err = raw, defaultPort, nil
-			if strings.Contains(raw, ":") {
-				return "", "", fmt.Errorf("IPv6 must be bracketed")
-			}
-		}
-	}
-	if err != nil || (requirePort && port == "") {
-		return "", "", fmt.Errorf("invalid authority")
-	}
-	if host == "" && raw != ":"+port {
+	if err != nil || strings.HasPrefix(raw, "[") && !strings.Contains(host, ":") {
 		return "", "", fmt.Errorf("invalid authority")
 	}
 	if host != "" {
-		var normalizeErr error
-		host, normalizeErr = canonicalHost(host)
-		if normalizeErr != nil {
-			return "", "", normalizeErr
+		host, err = canonicalHost(host)
+		if err != nil {
+			return "", "", err
 		}
 	}
-	if port == "" {
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
 		return "", "", fmt.Errorf("invalid port")
 	}
-	for _, r := range port {
-		if r < '0' || r > '9' {
-			return "", "", fmt.Errorf("invalid port")
-		}
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return "", "", fmt.Errorf("invalid port")
-	}
-	return host, strconv.Itoa(n), nil
+	return host, strconv.FormatUint(n, 10), nil
 }
 
 func canonicalHost(host string) (string, error) {
@@ -156,46 +137,37 @@ func canonicalHost(host string) (string, error) {
 }
 
 func canonicalOrigin(raw string) (string, error) {
-	if raw == "" || strings.TrimSpace(raw) != raw || strings.HasSuffix(raw, "/") || strings.Contains(raw, "#") {
+	scheme, authority, ok := strings.Cut(raw, "://")
+	scheme = strings.ToLower(scheme)
+	if !ok || (scheme != "http" && scheme != "https") {
 		return "", fmt.Errorf("invalid origin")
 	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
+	defaultPort := "80"
+	if scheme == "https" {
+		defaultPort = "443"
+	}
+	host, port, err := splitAuthority(authority, defaultPort)
+	if err != nil || host == "" {
 		return "", fmt.Errorf("invalid origin")
 	}
-	host, err := canonicalHost(u.Hostname())
-	if err != nil {
-		return "", err
+	return formatOrigin(scheme, host, port), nil
+}
+
+func formatOrigin(scheme, host, port string) string {
+	authority := net.JoinHostPort(host, port)
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		authority = strings.TrimSuffix(authority, ":"+port)
 	}
-	port := u.Port()
-	if port == "" {
-		if u.Scheme == "http" {
-			port = "80"
-		} else {
-			port = "443"
-		}
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return "", fmt.Errorf("invalid port")
-	}
-	authority := net.JoinHostPort(host, strconv.Itoa(n))
-	if (u.Scheme == "http" && n == 80) || (u.Scheme == "https" && n == 443) {
-		authority = host
-		if strings.Contains(host, ":") {
-			authority = "[" + host + "]"
-		}
-	}
-	return strings.ToLower(u.Scheme) + "://" + authority, nil
+	return scheme + "://" + authority
 }
 
 func (p *httpSecurityPolicy) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defaultPort := "80"
+		scheme, defaultPort := "http", "80"
 		if r.TLS != nil {
-			defaultPort = "443"
+			scheme, defaultPort = "https", "443"
 		}
-		host, port, err := splitAuthority(r.Host, false, defaultPort)
+		host, port, err := splitAuthority(r.Host, defaultPort)
 		if err != nil {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -211,55 +183,31 @@ func (p *httpSecurityPolicy) middleware(next http.Handler) http.Handler {
 		}
 		if len(origins) == 1 {
 			origin, originErr := canonicalOrigin(origins[0])
-			directScheme := "http"
-			if r.TLS != nil {
-				directScheme = "https"
-			}
-			direct, _ := canonicalOrigin(directScheme + "://" + net.JoinHostPort(host, port))
-			_, trusted := p.allowedOrigins[origin]
-			if originErr != nil || (origin != direct && !trusted) {
+			if originErr != nil || (origin != formatOrigin(scheme, host, port) && !slices.Contains(p.origins, origin)) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
 			r = r.Clone(r.Context())
 			r.Header.Set("Origin", origin)
 		}
-		if p.auth {
-			values := r.Header.Values("Authorization")
-			if len(values) != 1 {
-				unauthorized(w)
-				return
-			}
-			scheme, token, ok := parseBearerAuthorization(values[0])
-			if !ok || !strings.EqualFold(scheme, "Bearer") {
-				unauthorized(w)
-				return
-			}
-			digest := sha256.Sum256([]byte(token))
-			if subtle.ConstantTimeCompare(digest[:], p.token[:]) != 1 {
-				unauthorized(w)
-				return
-			}
+		if p.auth && !p.authorized(r.Header.Values("Authorization")) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="argo-mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func parseBearerAuthorization(value string) (string, string, bool) {
-	value = strings.Trim(value, " \t")
-	separator := strings.IndexByte(value, ' ')
-	if separator <= 0 {
-		return "", "", false
+func (p *httpSecurityPolicy) authorized(values []string) bool {
+	if len(values) != 1 {
+		return false
 	}
-	scheme := value[:separator]
-	token := strings.TrimLeft(value[separator:], " ")
-	if token == "" || strings.ContainsAny(token, " \t\r\n") || validateBearerToken(token) != nil {
-		return "", "", false
+	scheme, token, ok := strings.Cut(strings.Trim(values[0], " \t"), " ")
+	token = strings.TrimLeft(token, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || !bearerTokenPattern.MatchString(token) {
+		return false
 	}
-	return scheme, token, true
-}
-
-func unauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Bearer realm="argo-mcp"`)
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	digest := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(digest[:], p.token[:]) == 1
 }

@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -10,204 +11,152 @@ import (
 	"time"
 
 	loomotel "github.com/CaliLuke/loom/observability/otel"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 )
 
-type Config struct {
-	Enabled        bool
-	ServiceName    string
-	ServiceVersion string
-	Environment    string
-	OTLPEndpoint   string
-	OTLPProtocol   loomotel.OTLPProtocol
-	Insecure       bool
-	Headers        map[string]string
-	MetricMode     loomotel.HTTPMetricMode
-}
-
 type Runtime struct {
-	Enabled       bool
-	shutdown      func(context.Context) error
-	tracesEnabled bool
-	logsEnabled   bool
+	providers  *loomotel.Runtime
+	httpConfig loomotel.HTTPConfig
 }
 
-func (r *Runtime) IsEnabled() bool { return r != nil && r.Enabled }
-
-func Start(ctx context.Context, cfg Config) (*Runtime, error) {
-	if !cfg.Enabled {
+func Start(ctx context.Context, serviceName, serviceVersion string) (*Runtime, error) {
+	if !enabled("OTEL_ENABLED") {
 		return &Runtime{}, nil
 	}
-	traceCfg := loomotel.TraceConfig{
-		Enabled:     true,
-		Protocol:    cfg.OTLPProtocol,
-		Endpoint:    cfg.OTLPEndpoint,
-		Insecure:    cfg.Insecure,
-		Headers:     cfg.Headers,
-		SampleRatio: 1,
-	}
-	logCfg := loomotel.LogConfig{
-		Enabled:  true,
-		Protocol: cfg.OTLPProtocol,
-		Endpoint: cfg.OTLPEndpoint,
-		Insecure: cfg.Insecure,
-		Headers:  cfg.Headers,
-	}
-	if strings.Contains(cfg.OTLPEndpoint, "://") {
-		endpoint, err := url.Parse(cfg.OTLPEndpoint)
-		if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || strings.Contains(cfg.OTLPEndpoint, "#") {
+	environment := cmp.Or(os.Getenv("OTEL_ENVIRONMENT"), os.Getenv("ENVIRONMENT"))
+	endpoint := cmp.Or(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT"))
+	headers := headersFromEnv()
+	insecure := enabled("OTEL_EXPORTER_OTLP_INSECURE")
+
+	protocol := loomotel.OTLPProtocol(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")))
+	traceCfg := loomotel.TraceConfig{Enabled: true, Protocol: protocol, Headers: headers, SampleRatio: 1}
+	logCfg := loomotel.LogConfig{Enabled: true, Protocol: protocol, Headers: headers}
+	if strings.Contains(endpoint, "://") {
+		base, err := url.Parse(endpoint)
+		if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil || strings.ContainsAny(endpoint, "?#") {
 			return nil, fmt.Errorf("invalid OTEL_EXPORTER_OTLP_ENDPOINT")
 		}
-		traceCfg.Endpoint, logCfg.Endpoint = "", ""
-		traceCfg.Insecure, logCfg.Insecure = false, false
-		if cfg.OTLPProtocol == loomotel.OTLPProtocolGRPC {
-			traceCfg.EndpointURL, logCfg.EndpointURL = endpoint.String(), endpoint.String()
+
+		if protocol == loomotel.OTLPProtocolGRPC {
+			traceCfg.EndpointURL, logCfg.EndpointURL = base.String(), base.String()
 		} else {
-			traceCfg.EndpointURL = endpoint.JoinPath("v1", "traces").String()
-			logCfg.EndpointURL = endpoint.JoinPath("v1", "logs").String()
+			traceCfg.EndpointURL = base.JoinPath("v1", "traces").String()
+			logCfg.EndpointURL = base.JoinPath("v1", "logs").String()
 		}
+	} else {
+		traceCfg.Endpoint, logCfg.Endpoint = endpoint, endpoint
+		traceCfg.Insecure, logCfg.Insecure = insecure, insecure
 	}
-	rt, err := loomotel.New(ctx, loomotel.Config{
-		ServiceName:    cfg.ServiceName,
-		ServiceVersion: cfg.ServiceVersion,
-		Environment:    cfg.Environment,
+	providers, err := loomotel.New(ctx, loomotel.Config{
+		ServiceName:    serviceName,
+		ServiceVersion: serviceVersion,
+		Environment:    environment,
 		Traces:         traceCfg,
 		Logs:           logCfg,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("start otel runtime: %w", err)
+		return nil, err
 	}
 	return &Runtime{
-		Enabled:       true,
-		shutdown:      rt.Shutdown,
-		tracesEnabled: rt.TracerProvider != nil,
-		logsEnabled:   rt.LoggerProvider != nil,
+		providers:  providers,
+		httpConfig: loomotel.HTTPConfig{ServiceName: serviceName, MetricMode: httpMetricMode()},
 	}, nil
 }
 
-func (r *Runtime) HTTPMiddleware(serviceName string, mode loomotel.HTTPMetricMode) func(http.Handler) http.Handler {
-	if r == nil || !r.Enabled {
-		return identityMiddleware
-	}
-	return loomotel.HTTPMiddleware(loomotel.HTTPConfig{
-		ServiceName: serviceName,
-		MetricMode:  mode,
-	})
+func (r *Runtime) IsEnabled() bool { return r.providers != nil }
+
+func (r *Runtime) HTTPMiddleware() func(http.Handler) http.Handler {
+	return loomotel.HTTPMiddleware(r.httpConfig)
 }
 
-func (r *Runtime) WrapHTTPClient(client *http.Client, serviceName string, mode loomotel.HTTPMetricMode) *http.Client {
-	if r == nil || !r.Enabled {
+func (r *Runtime) WrapArgoClient(client *http.Client) *http.Client {
+	if !r.IsEnabled() {
 		return client
 	}
-	return loomotel.WrapHTTPClient(client, loomotel.HTTPClientConfig{
-		ServiceName: serviceName,
-		MetricMode:  mode,
+	// otelhttp records url.full. Let it see only the query-free URL, then
+	// restore the original URL for the wire request with its injected headers.
+	type originalURL struct{}
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	wrapped := *client
+	wrapped.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		original, ok := req.Context().Value(originalURL{}).(*url.URL)
+		if !ok {
+			return nil, fmt.Errorf("missing Argo request URL")
+		}
+		wire := req.WithContext(req.Context())
+		wire.URL = original
+		return base.RoundTrip(wire)
 	})
+	traced := loomotel.WrapHTTPClient(&wrapped, loomotel.HTTPClientConfig{
+		ServiceName: "argo-api",
+		MetricMode:  loomotel.HTTPMetricModeNone,
+	})
+	wrapped.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		observed := req.WithContext(context.WithValue(req.Context(), originalURL{}, req.URL))
+		u := *req.URL
+		u.RawQuery, u.ForceQuery = "", false
+		observed.URL = &u
+		return traced.Transport.RoundTrip(observed)
+	})
+	return &wrapped
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func (r *Runtime) Emit(ctx context.Context, loggerName, body string, attrs ...attribute.KeyValue) {
-	if r == nil || !r.Enabled || !r.logsEnabled {
+	if !r.IsEnabled() {
 		return
 	}
-	record := otellog.Record{}
+	var record otellog.Record
 	record.SetTimestamp(time.Now())
 	record.SetSeverity(otellog.SeverityInfo)
 	record.SetBody(attribute.StringValue(body))
-	if len(attrs) > 0 {
-		record.AddAttributes(attrs...)
-	}
-	otel.Logger(loggerName).Emit(ctx, record)
+	record.AddAttributes(attrs...)
+	r.providers.LoggerProvider.Logger(loggerName).Emit(ctx, record)
 }
 
 func (r *Runtime) Shutdown(ctx context.Context) error {
-	if r == nil || r.shutdown == nil {
+	if !r.IsEnabled() {
 		return nil
 	}
-	return r.shutdown(ctx)
+	return r.providers.Shutdown(ctx)
 }
 
-func HeadersFromEnv(raw string) map[string]string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
+func headersFromEnv() map[string]string {
 	headers := map[string]string{}
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"), ",") {
 		key, value, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if ok && key != "" && value != "" {
+			headers[key] = value
 		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "" || value == "" {
-			continue
-		}
-		headers[key] = value
-	}
-	if len(headers) == 0 {
-		return nil
 	}
 	return headers
 }
 
-func ConfigFromEnv(serviceName, serviceVersion string) Config {
-	enabled := envBool("OTEL_ENABLED", false)
-	endpoint := envOrDefault("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-	if endpoint == "" {
-		endpoint = envOrDefault("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT", "")
-	}
-	return Config{
-		Enabled:        enabled,
-		ServiceName:    serviceName,
-		ServiceVersion: serviceVersion,
-		Environment:    envOrDefault("OTEL_ENVIRONMENT", envOrDefault("ENVIRONMENT", "")),
-		OTLPEndpoint:   endpoint,
-		OTLPProtocol:   loomotel.OTLPProtocol(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL"))),
-		Insecure:       envBool("OTEL_EXPORTER_OTLP_INSECURE", false),
-		Headers:        HeadersFromEnv(os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")),
-		MetricMode:     httpMetricModeFromEnv("OTEL_HTTP_METRIC_MODE", loomotel.HTTPMetricModeNone),
-	}
-}
-
-func envOrDefault(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
-func envBool(key string, fallback bool) bool {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return fallback
-	}
-	switch strings.ToLower(value) {
+func enabled(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
 	case "1", "t", "true", "yes", "y", "on":
 		return true
-	case "0", "f", "false", "no", "n", "off":
+	default:
 		return false
-	default:
-		return fallback
 	}
 }
 
-func httpMetricModeFromEnv(key string, fallback loomotel.HTTPMetricMode) loomotel.HTTPMetricMode {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
-	case "":
-		return fallback
-	case string(loomotel.HTTPMetricModeOTelOnly):
-		return loomotel.HTTPMetricModeOTelOnly
-	case string(loomotel.HTTPMetricModeCustomOnly):
-		return loomotel.HTTPMetricModeCustomOnly
-	case string(loomotel.HTTPMetricModeBoth):
-		return loomotel.HTTPMetricModeBoth
-	case string(loomotel.HTTPMetricModeNone):
+func httpMetricMode() loomotel.HTTPMetricMode {
+	mode := loomotel.HTTPMetricMode(strings.ToLower(strings.TrimSpace(os.Getenv("OTEL_HTTP_METRIC_MODE"))))
+	switch mode {
+	case loomotel.HTTPMetricModeOTelOnly, loomotel.HTTPMetricModeCustomOnly, loomotel.HTTPMetricModeBoth:
+		return mode
+	default:
 		return loomotel.HTTPMetricModeNone
-	default:
-		return fallback
 	}
 }
-
-func identityMiddleware(next http.Handler) http.Handler { return next }

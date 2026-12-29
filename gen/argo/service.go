@@ -127,18 +127,6 @@ type ActionResult struct {
 // ArchivedWorkflowDetailResult is the result type of the argo service
 // GetArchivedWorkflow method.
 type ArchivedWorkflowDetailResult struct {
-	// Archive UID
-	UID string `json:"uid"`
-	// Workflow name
-	Name string `json:"name"`
-	// Kubernetes namespace
-	Namespace string `json:"namespace"`
-	// Workflow phase
-	Status string `json:"status"`
-	// RFC3339 start timestamp
-	StartedAt *string `json:"started_at,omitzero"`
-	// RFC3339 finish timestamp
-	FinishedAt *string `json:"finished_at,omitzero"`
 	// Diagnostic message
 	Message *string `json:"message,omitzero"`
 	// Selected labels
@@ -151,6 +139,18 @@ type ArchivedWorkflowDetailResult struct {
 	Outputs map[string]string `json:"outputs"`
 	// Whether fields were shortened or entries omitted
 	Truncated bool `json:"truncated"`
+	// Archive UID
+	UID string `json:"uid"`
+	// Workflow name
+	Name string `json:"name"`
+	// Kubernetes namespace
+	Namespace string `json:"namespace"`
+	// Workflow phase
+	Status string `json:"status"`
+	// RFC3339 start timestamp
+	StartedAt *string `json:"started_at,omitzero"`
+	// RFC3339 finish timestamp
+	FinishedAt *string `json:"finished_at,omitzero"`
 }
 
 type ArchivedWorkflowSummary struct {
@@ -202,14 +202,14 @@ type ArtifactContentResult struct {
 // ClusterWorkflowTemplateDetailResult is the result type of the argo service
 // GetClusterWorkflowTemplate method.
 type ClusterWorkflowTemplateDetailResult struct {
-	// ClusterWorkflowTemplate name
-	Name string `json:"name"`
-	// Default template entrypoint
-	Entrypoint *string `json:"entrypoint,omitzero"`
 	// Template definitions available in this resource
 	TemplateNames []string `json:"template_names,omitzero"`
 	// Data source; always argo for live results
 	Source string `json:"source"`
+	// ClusterWorkflowTemplate name
+	Name string `json:"name"`
+	// Default template entrypoint
+	Entrypoint *string `json:"entrypoint,omitzero"`
 }
 
 type ClusterWorkflowTemplateSummary struct {
@@ -332,7 +332,7 @@ type CronWorkflowSummary struct {
 // GetArchivedWorkflowPayload is the payload type of the argo service
 // GetArchivedWorkflow method.
 type GetArchivedWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Archive UID
 	UID string `json:"uid"`
@@ -389,7 +389,7 @@ type GetResourceSpecPayload struct {
 // GetWorkflowArtifactsPayload is the payload type of the argo service
 // GetWorkflowArtifacts method.
 type GetWorkflowArtifactsPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -406,7 +406,7 @@ type GetWorkflowArtifactsPayload struct {
 // GetWorkflowEventsPayload is the payload type of the argo service
 // GetWorkflowEvents method.
 type GetWorkflowEventsPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -448,7 +448,7 @@ type GetWorkflowLogsPayload struct {
 // GetWorkflowNodesPayload is the payload type of the argo service
 // GetWorkflowNodes method.
 type GetWorkflowNodesPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -476,7 +476,7 @@ type GetWorkflowPayload struct {
 // GetWorkflowPodDiagnosticsPayload is the payload type of the argo service
 // GetWorkflowPodDiagnostics method.
 type GetWorkflowPodDiagnosticsPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -514,7 +514,7 @@ type LintResult struct {
 // LintWorkflowPayload is the payload type of the argo service LintWorkflow
 // method.
 type LintWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Complete Workflow JSON object, maximum 256 KiB
 	ManifestJSON string `json:"manifest_json"`
@@ -535,7 +535,7 @@ type LintWorkflowTemplatePayload struct {
 // ListArchivedWorkflowsPayload is the payload type of the argo service
 // ListArchivedWorkflows method.
 type ListArchivedWorkflowsPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional Kubernetes label selector
 	LabelSelector *string `json:"label_selector,omitzero"`
@@ -662,7 +662,7 @@ type ListWorkflowTemplatesResult struct {
 // ListWorkflowsPayload is the payload type of the argo service ListWorkflows
 // method.
 type ListWorkflowsPayload struct {
-	// Kubernetes namespace to query; defaults to the server's ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Optional workflow status filter
 	Status *string `json:"status,omitzero"`
@@ -730,7 +730,7 @@ type PodDiagnosticEvent struct {
 // ReadWorkflowArtifactPayload is the payload type of the argo service
 // ReadWorkflowArtifact method.
 type ReadWorkflowArtifactPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -770,7 +770,7 @@ type ResourceSpecResult struct {
 // ResubmitWorkflowPayload is the payload type of the argo service
 // ResubmitWorkflow method.
 type ResubmitWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Source workflow name
 	Name string `json:"name"`
@@ -783,7 +783,7 @@ type ResubmitWorkflowPayload struct {
 // ResumeWorkflowPayload is the payload type of the argo service ResumeWorkflow
 // method.
 type ResumeWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -844,7 +844,7 @@ type ServerContextResult struct {
 // SubmitWorkflowTemplatePayload is the payload type of the argo service
 // SubmitWorkflowTemplate method.
 type SubmitWorkflowTemplatePayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Source template name
 	TemplateName string `json:"template_name"`
@@ -857,7 +857,7 @@ type SubmitWorkflowTemplatePayload struct {
 // SuspendWorkflowPayload is the payload type of the argo service
 // SuspendWorkflow method.
 type SuspendWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -901,7 +901,7 @@ type ToggleCronSuspensionPayload struct {
 // TriggerCronWorkflowPayload is the payload type of the argo service
 // TriggerCronWorkflow method.
 type TriggerCronWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// CronWorkflow name
 	Name string `json:"name"`
@@ -912,7 +912,7 @@ type TriggerCronWorkflowPayload struct {
 // WaitWorkflowPayload is the payload type of the argo service WaitWorkflow
 // method.
 type WaitWorkflowPayload struct {
-	// Kubernetes namespace; defaults to ARGO_NAMESPACE
+	// Kubernetes namespace; defaults to the server's ARGO_NAMESPACE
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
@@ -972,20 +972,6 @@ type WorkflowArtifactsResult struct {
 // WorkflowDetailResult is the result type of the argo service GetWorkflow
 // method.
 type WorkflowDetailResult struct {
-	// Workflow name
-	Name string `json:"name"`
-	// Kubernetes namespace
-	Namespace string `json:"namespace"`
-	// Current workflow phase
-	Status string `json:"status"`
-	// Completed nodes over total nodes
-	Progress *string `json:"progress,omitzero"`
-	// RFC3339 start timestamp
-	StartedAt *string `json:"started_at,omitzero"`
-	// RFC3339 finish timestamp
-	FinishedAt *string `json:"finished_at,omitzero"`
-	// Elapsed workflow duration
-	Duration *string `json:"duration,omitzero"`
 	// Status message reported by Argo
 	Message *string `json:"message,omitzero"`
 	// Workflow labels
@@ -996,6 +982,20 @@ type WorkflowDetailResult struct {
 	Parameters map[string]string `json:"parameters,omitzero"`
 	// Workflow output parameters
 	Outputs map[string]string `json:"outputs,omitzero"`
+	// Workflow name
+	Name string `json:"name"`
+	// Kubernetes namespace
+	Namespace string `json:"namespace"`
+	// Workflow phase or status
+	Status string `json:"status"`
+	// Completed nodes over total nodes
+	Progress *string `json:"progress,omitzero"`
+	// RFC3339 start timestamp
+	StartedAt *string `json:"started_at,omitzero"`
+	// RFC3339 finish timestamp
+	FinishedAt *string `json:"finished_at,omitzero"`
+	// Elapsed workflow duration
+	Duration *string `json:"duration,omitzero"`
 }
 
 type WorkflowEventSummary struct {
@@ -1180,16 +1180,16 @@ type WorkflowSummary struct {
 // WorkflowTemplateDetailResult is the result type of the argo service
 // GetWorkflowTemplate method.
 type WorkflowTemplateDetailResult struct {
+	// Template definitions available in this resource
+	TemplateNames []string `json:"template_names,omitzero"`
+	// Data source; always argo for live results
+	Source string `json:"source"`
 	// WorkflowTemplate name
 	Name string `json:"name"`
 	// Kubernetes namespace
 	Namespace *string `json:"namespace,omitzero"`
 	// Default template entrypoint
 	Entrypoint *string `json:"entrypoint,omitzero"`
-	// Template definitions available in this resource
-	TemplateNames []string `json:"template_names,omitzero"`
-	// Data source; always argo for live results
-	Source string `json:"source"`
 }
 
 // MakeConfigurationError builds a loom.ServiceError from an error.

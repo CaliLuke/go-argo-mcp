@@ -1,16 +1,21 @@
 package argoapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+type WorkflowLogEntry struct {
+	PodName string
+	Content string
+}
 
 type WorkflowLogOptions struct {
 	PodName   string
@@ -20,7 +25,10 @@ type WorkflowLogOptions struct {
 }
 
 func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName string, options WorkflowLogOptions) ([]WorkflowLogEntry, bool, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(workflowName) + "/log"
+	if options.MaxBytes <= 0 {
+		return nil, false, fmt.Errorf("max_bytes must be positive")
+	}
+	endpoint := c.endpoint("workflows", namespace, workflowName, "log")
 	query := map[string]string{"logOptions.container": options.Container}
 	if options.PodName != "" {
 		query["podName"] = options.PodName
@@ -45,9 +53,6 @@ func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName st
 	if encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return nil, false, fmt.Errorf("argo log response uses unsupported content encoding")
 	}
-	if options.MaxBytes <= 0 {
-		return nil, false, fmt.Errorf("max_bytes must be positive")
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(options.MaxBytes)+1))
 	if err != nil {
 		return nil, false, fmt.Errorf("read Argo log stream: %w", err)
@@ -55,13 +60,13 @@ func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName st
 	truncated := len(body) > options.MaxBytes
 	if truncated {
 		body = body[:options.MaxBytes]
-		if last := strings.LastIndexByte(string(body), '\n'); last >= 0 {
+		if last := bytes.LastIndexByte(body, '\n'); last >= 0 {
 			body = body[:last+1]
 		} else {
 			body = nil
 		}
 	}
-	entries, err := decodeLogFrames(string(body))
+	entries, err := decodeLogFrames(body)
 	if err != nil {
 		return nil, truncated, err
 	}
@@ -71,36 +76,55 @@ func (c *Client) GetWorkflowLogs(ctx context.Context, namespace, workflowName st
 	return entries, truncated, nil
 }
 
-func decodeLogFrames(body string) ([]WorkflowLogEntry, error) {
-	if !utf8.ValidString(body) {
+// Argo accepts both newline-delimited JSON and server-sent event framing.
+func streamPayload(line []byte) []byte {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 || line[0] == ':' || bytes.HasPrefix(line, []byte("event:")) || bytes.HasPrefix(line, []byte("id:")) || bytes.HasPrefix(line, []byte("retry:")) {
+		return nil
+	}
+	return bytes.TrimPrefix(line, []byte("data:"))
+}
+
+func decodeLogFrames(body []byte) ([]WorkflowLogEntry, error) {
+	if !utf8.Valid(body) {
 		return nil, fmt.Errorf("argo log stream is not valid UTF-8")
 	}
-	lines := strings.Split(body, "\n")
-	entries := make([]WorkflowLogEntry, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+	entries := []WorkflowLogEntry{}
+	for line := range bytes.Lines(body) {
+		line = streamPayload(line)
+		if line == nil {
 			continue
 		}
-		line = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		var payload logEnvelope
-		if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		var payload struct {
+			WorkflowLogEntry
+			Result json.RawMessage
+			Error  json.RawMessage
+		}
+		if err := json.Unmarshal(line, &payload); err != nil {
 			return nil, fmt.Errorf("decode Argo log stream frame: %w", err)
 		}
-		if len(payload.Error) != 0 {
+		if payload.Error != nil {
 			return nil, fmt.Errorf("argo log stream returned an error")
 		}
-		result := logResult{}
-		if !emptyJSONValue(payload.Result) {
-			if err := json.Unmarshal(payload.Result, &result); err != nil {
+		entry := payload.WorkflowLogEntry
+		raw := payload.Result
+		if !emptyLogResult(raw) {
+			entry = WorkflowLogEntry{}
+			if err := json.Unmarshal(raw, &entry); err != nil {
 				return nil, fmt.Errorf("decode Argo log stream result: %w", err)
 			}
-		} else {
-			result = logResult{PodName: payload.PodName, Content: payload.Content}
 		}
-		if result.Content != "" {
-			entries = append(entries, WorkflowLogEntry(result))
+		if entry.Content != "" {
+			entries = append(entries, entry)
 		}
 	}
 	return entries, nil
+}
+
+// Argo can return log fields at the top level when result is absent, null or {}.
+func emptyLogResult(raw json.RawMessage) bool {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return true
+	}
+	return raw[0] == '{' && len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0
 }

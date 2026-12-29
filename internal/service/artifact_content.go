@@ -16,18 +16,18 @@ import (
 const maxArtifactOffsetBytes = 16777216
 
 func (s *ArgoService) ReadWorkflowArtifact(ctx context.Context, p *genargo.ReadWorkflowArtifactPayload) (*genargo.ArtifactContentResult, error) {
-	namespace := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(p.Namespace, p.Name)
+	if err != nil {
 		return nil, err
 	}
-	name, nodeID, artifactName := strings.TrimSpace(p.Name), strings.TrimSpace(p.NodeID), strings.TrimSpace(p.ArtifactName)
+	nodeID, artifactName := strings.TrimSpace(p.NodeID), strings.TrimSpace(p.ArtifactName)
 	direction := stringDefault(p.Direction, "outputs")
-	archiveUID := strings.TrimSpace(pointerValue(p.ArchiveUID))
+	archiveUID := stringPtrValue(p.ArchiveUID)
 	maxBytes := p.MaxBytes
 	if maxBytes == 0 {
 		maxBytes = 65536
 	}
-	if name == "" || nodeID == "" || artifactName == "" {
+	if nodeID == "" || artifactName == "" {
 		return nil, invalidInput("name, node_id and artifact_name are required")
 	}
 	if p.OffsetBytes < 0 || p.OffsetBytes > maxArtifactOffsetBytes || maxBytes < 4 || maxBytes > 262144 {
@@ -91,7 +91,7 @@ func (s *ArgoService) ReadWorkflowArtifact(ctx context.Context, p *genargo.ReadW
 	}
 	if content.HasMore {
 		result.NextOffset = &content.NextOffset
-		result.Note = strPtr("More artifact text remains; call again with next_offset.")
+		result.Note = new("More artifact text remains; call again with next_offset.")
 	}
 	return result, nil
 }

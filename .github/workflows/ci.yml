@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -13,22 +14,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.5"
+          go-version-file: go.mod
           cache: true
-      - uses: astral-sh/setup-uv@v9.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - name: Install quality tools
         run: |
-          go install github.com/CaliLuke/loom/cmd/loom@v1.14.0
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
           go install github.com/mibk/dupl@v1.1.0
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go install golang.org/x/tools/cmd/deadcode@v0.54.0
           go install golang.org/x/tools/cmd/goimports@v0.54.0
-          uv tool install prek==0.2.2
+          uv tool install prek==0.6.2
       - name: Generate
         run: |
           make generate

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,13 +22,13 @@ func (c *Client) GetResourceSpec(ctx context.Context, kind, namespace, name stri
 	var endpoint string
 	switch kind {
 	case "workflow":
-		endpoint = c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+		endpoint = c.endpoint("workflows", namespace, name)
 	case "workflow_template":
-		endpoint = c.baseURL + "/api/v1/workflow-templates/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+		endpoint = c.endpoint("workflow-templates", namespace, name)
 	case "cluster_workflow_template":
-		endpoint = c.baseURL + "/api/v1/cluster-workflow-templates/" + url.PathEscape(name)
+		endpoint = c.endpoint("cluster-workflow-templates", name)
 	case "cron_workflow":
-		endpoint = c.baseURL + "/api/v1/cron-workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+		endpoint = c.endpoint("cron-workflows", namespace, name)
 	default:
 		return nil, fmt.Errorf("unsupported resource kind")
 	}
@@ -55,7 +54,7 @@ func (c *Client) GetVersion(ctx context.Context) (string, error) {
 	var response struct {
 		Version string `json:"version"`
 	}
-	status, err := c.doBoundedJSON(ctx, c.baseURL+"/api/v1/version", 1<<20, &response)
+	status, err := c.doBoundedJSON(ctx, c.endpoint("version"), 1<<20, &response)
 	if err != nil {
 		return "", err
 	}

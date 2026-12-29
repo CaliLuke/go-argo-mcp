@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,8 +40,7 @@ func TestLiveLogsResolvePodNodeAndTailBeforeSearch(t *testing.T) {
 		}
 	}))
 	defer argo.Close()
-	ctx := testContext(t)
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	nodes := structuredMap(t, callTool(t, session, "get_workflow_nodes", map[string]any{"name": "build"}))
 	payload := map[string]any{"workflow_name": "build", "source": "live", "max_bytes": 1024, "search": "FAILURE"}
 	for _, item := range nodes["nodes"].([]any) {
@@ -53,13 +53,13 @@ func TestLiveLogsResolvePodNodeAndTailBeforeSearch(t *testing.T) {
 		t.Fatalf("Pod node missing from result: %#v", nodes)
 	}
 	prefix := structuredMap(t, callTool(t, session, "get_workflow_logs", payload))
-	if prefix["truncated"] != true || prefix["matching_lines"] != float64(0) || prefix["pod"] != podName {
+	if prefix["truncated"] != true || prefix["matching_lines"] != json.Number("0") || prefix["pod"] != podName {
 		t.Fatalf("unexpected bounded prefix: %#v", prefix)
 	}
 
 	payload["tail_lines"] = 1
 	tailed := structuredMap(t, callTool(t, session, "get_workflow_logs", payload))
-	if tailed["logs"] != "["+podName+"] "+failure || tailed["truncated"] != false || tailed["returned_lines"] != float64(1) {
+	if tailed["logs"] != "["+podName+"] "+failure || tailed["truncated"] != false || tailed["returned_lines"] != json.Number("1") {
 		t.Fatalf("unexpected live tail: %#v", tailed)
 	}
 
@@ -85,8 +85,7 @@ func TestLogValidationNamesConflictsWithoutEchoingInputs(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer argo.Close()
-	ctx := testContext(t)
-	session := newPaginationSession(t, ctx, argo.URL)
+	session := readSession(t, argo.URL)
 	for _, tc := range []struct {
 		options map[string]any
 		want    string

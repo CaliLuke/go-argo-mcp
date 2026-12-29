@@ -22,10 +22,7 @@ func Verify(ctx context.Context, binary, expectedVersion string) error {
 	if err := verifyCLI(ctx, binary, expectedVersion); err != nil {
 		return err
 	}
-	if err := verifyMCP(ctx, binary, expectedVersion); err != nil {
-		return err
-	}
-	return nil
+	return verifyMCP(ctx, binary, expectedVersion)
 }
 
 func verifyCLI(parent context.Context, binary, expected string) error {
@@ -76,17 +73,10 @@ func verifyMCP(parent context.Context, binary, expected string) error {
 		}
 		identityErr = fmt.Errorf("MCP identity mismatch: expected go-argo-mcp %s, actual %s %s", expected, actualName, actualVersion)
 	}
-	closeErr := session.Close()
-	if identityErr != nil && closeErr != nil {
+	if closeErr := session.Close(); closeErr != nil {
 		return errors.Join(identityErr, fmt.Errorf("close MCP session: %w", closeErr))
 	}
-	if identityErr != nil {
-		return identityErr
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close MCP session: %w", closeErr)
-	}
-	return nil
+	return identityErr
 }
 
 func sanitizedEnvironment() []string {

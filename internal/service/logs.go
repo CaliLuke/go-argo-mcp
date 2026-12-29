@@ -22,14 +22,14 @@ const (
 )
 
 func (s *ArgoService) GetWorkflowLogs(ctx context.Context, p *genargo.GetWorkflowLogsPayload) (*genargo.WorkflowLogsResult, error) {
-	namespace := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, err := s.namespace(p.Namespace)
+	if err != nil {
 		return nil, err
 	}
 	name := strings.TrimSpace(p.WorkflowName)
 	container := stringDefault(p.Container, "main")
 	source := stringDefault(p.Source, "auto")
-	podName, nodeID, archiveUID := strings.TrimSpace(pointerValue(p.PodName)), strings.TrimSpace(pointerValue(p.NodeID)), strings.TrimSpace(pointerValue(p.ArchiveUID))
+	podName, nodeID, archiveUID := stringPtrValue(p.PodName), stringPtrValue(p.NodeID), stringPtrValue(p.ArchiveUID)
 	maxBytes := p.MaxBytes
 	if maxBytes == 0 {
 		maxBytes = defaultLogMaxBytes
@@ -62,13 +62,13 @@ func (s *ArgoService) GetWorkflowLogs(ctx context.Context, p *genargo.GetWorkflo
 		}
 		tailLines = *p.TailLines
 	}
-	if !safeReadSegment(namespace) || !safeReadSegment(name) || !safeReadSegment(container) {
-		return nil, invalidLogInput("namespace, workflow_name, and container must be valid path segments.")
+	if !argoapi.ValidPodName(name) || argoapi.ValidatePathSegment(container) != nil {
+		return nil, invalidLogInput("workflow_name must be an exact workflow name and container must be a valid path segment.")
 	}
 	if podName != "" && !argoapi.ValidPodName(podName) {
 		return nil, invalidLogInput("pod_name must be an exact Kubernetes pod name.")
 	}
-	if nodeID != "" && !safeReadSegment(nodeID) || archiveUID != "" && !safeReadSegment(archiveUID) {
+	if (nodeID != "" && argoapi.ValidatePathSegment(nodeID) != nil) || (archiveUID != "" && argoapi.ValidatePathSegment(archiveUID) != nil) {
 		return nil, invalidLogInput("node_id and archive_uid must be valid path segments.")
 	}
 	client, err := s.requireClient()
@@ -82,10 +82,10 @@ func (s *ArgoService) GetWorkflowLogs(ctx context.Context, p *genargo.GetWorkflo
 		target := argoTarget{action: "get logs for", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"}
 		if nodeID != "" {
 			wf, lookupErr := client.GetWorkflowData(ctx, namespace, name)
-			if lookupErr != nil {
+			if lookupErr != nil && !errors.Is(lookupErr, argoapi.ErrWorkflowIdentityMismatch) {
 				return nil, mapArgoError(lookupErr, target)
 			}
-			if wf.Detail.Summary.Name != name || wf.Detail.Summary.Namespace != namespace {
+			if lookupErr != nil || wf.Detail.Summary.Namespace != namespace {
 				return nil, invalidLogInput("Argo returned a workflow outside the requested workflow_name and namespace. Verify the workflow identity before retrying.")
 			}
 			podName = wf.LivePodName(nodeID)
@@ -194,7 +194,7 @@ func (s *ArgoService) readArchiveLogs(ctx context.Context, client *argoapi.Clien
 		if content.HasMore {
 			text = text[:strings.LastIndexByte(text, '\n')+1]
 		}
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			if line != "" {
 				entries = append(entries, argoapi.WorkflowLogEntry{PodName: pod, Content: line})
 			}
@@ -216,6 +216,7 @@ func buildWorkflowLogsResult(namespace, name, container, podName, search string,
 	matching := len(filtered)
 	if maxLines > 0 && len(filtered) > maxLines {
 		filtered = filtered[len(filtered)-maxLines:]
+		truncated = true
 	}
 	rendered, returned := renderLogs(filtered, maxBytes)
 	if returned < len(filtered) {
@@ -257,6 +258,17 @@ func liveLogNote(name, namespace, container string, entries []argoapi.WorkflowLo
 		return fmt.Sprintf("Argo returned no log entries for Workflow %q in namespace %q and container %q. The pods may have produced no logs, may have been removed, or logs may no longer be retained.", name, namespace, container)
 	}
 	return ""
+}
+
+func filterLogs(entries []argoapi.WorkflowLogEntry, search string) []argoapi.WorkflowLogEntry {
+	lowered := strings.ToLower(search)
+	out := make([]argoapi.WorkflowLogEntry, 0, len(entries))
+	for _, entry := range entries {
+		if strings.Contains(strings.ToLower(entry.Content), lowered) || strings.Contains(strings.ToLower(entry.PodName), lowered) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 func renderLogs(entries []argoapi.WorkflowLogEntry, maxBytes int) (string, int) {

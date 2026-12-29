@@ -39,21 +39,19 @@ type ArchivedWorkflow struct {
 }
 
 func (c *Client) GetWorkflowData(ctx context.Context, namespace, name string) (*WorkflowData, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
-	var resp models.Workflow
-	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, nil, &resp); err != nil {
+	resp, err := c.getWorkflow(ctx, namespace, name)
+	if err != nil {
 		return nil, err
 	}
 	return workflowDataFromModel(resp), nil
 }
 
 func (c *Client) GetArchivedWorkflowData(ctx context.Context, namespace, name, archiveUID string) (*WorkflowData, error) {
-	endpoint := c.baseURL + "/api/v1/archived-workflows/" + url.PathEscape(archiveUID)
-	var resp models.Workflow
-	if err := c.doJSON(ctx, http.MethodGet, endpoint, map[string]string{"namespace": namespace}, nil, &resp); err != nil {
+	resp, err := c.archivedWorkflow(ctx, namespace, archiveUID)
+	if err != nil {
 		return nil, err
 	}
-	if resp.Metadata.Namespace != namespace || resp.Metadata.Name != name || resp.Metadata.UID != archiveUID {
+	if resp.Metadata.Name != name {
 		return nil, fmt.Errorf("archived workflow identity mismatch")
 	}
 	return workflowDataFromModel(resp), nil
@@ -76,8 +74,7 @@ func workflowDataFromModel(resp models.Workflow) *WorkflowData {
 			podTemplateRef: n.TemplateRef.Template,
 		})
 	}
-	detail := WorkflowDetail{Summary: workflowSummaryFromModel(resp), Message: resp.Status.Message, Labels: nonnilStringMap(resp.Metadata.Labels), Annotations: nonnilStringMap(resp.Metadata.Annotations), Parameters: renderParameters(resp.Spec.Arguments.Parameters), Outputs: renderParameters(resp.Status.Outputs.Parameters)}
-	return &WorkflowData{UID: resp.Metadata.UID, Detail: detail, Nodes: nodes}
+	return &WorkflowData{UID: resp.Metadata.UID, Detail: workflowDetailFromModel(resp), Nodes: nodes}
 }
 
 func artifacts(in []models.Artifact) []Artifact {
@@ -93,7 +90,7 @@ func (c *Client) ListArchivedWorkflows(ctx context.Context, namespace, labelSele
 	if err != nil {
 		return Page[ArchivedWorkflow]{}, err
 	}
-	endpoint := c.baseURL + "/api/v1/archived-workflows"
+	endpoint := c.endpoint("archived-workflows")
 	query := map[string]string{"namespace": namespace, "namePrefix": namePrefix, "listOptions.labelSelector": labelSelector, "listOptions.limit": fmt.Sprint(limit), "listOptions.continue": continueToken}
 	var resp models.WorkflowList
 	if err := c.doJSON(ctx, http.MethodGet, endpoint, query, nil, &resp); err != nil {
@@ -102,25 +99,36 @@ func (c *Client) ListArchivedWorkflows(ctx context.Context, namespace, labelSele
 	if len(resp.Items) > limit {
 		return Page[ArchivedWorkflow]{}, fmt.Errorf("archive page returned %d items for limit %d and cannot continue without dropping items", len(resp.Items), limit)
 	}
+	if continueToken != "" && resp.Metadata.Continue == continueToken {
+		return Page[ArchivedWorkflow]{}, fmt.Errorf("argo repeated archive continuation token")
+	}
 	out := make([]ArchivedWorkflow, 0, len(resp.Items))
 	for _, item := range resp.Items {
-		data := workflowDataFromModel(item)
-		out = append(out, ArchivedWorkflow{UID: data.UID, Detail: data.Detail})
+		if item.Metadata.Namespace != namespace {
+			return Page[ArchivedWorkflow]{}, fmt.Errorf("archived workflow namespace mismatch")
+		}
+		out = append(out, ArchivedWorkflow{UID: item.Metadata.UID, Detail: workflowDetailFromModel(item)})
 	}
 	return Page[ArchivedWorkflow]{Items: out, Continue: resp.Metadata.Continue}, nil
 }
 
 func (c *Client) GetArchivedWorkflow(ctx context.Context, namespace, uid string) (*ArchivedWorkflow, error) {
-	endpoint := c.baseURL + "/api/v1/archived-workflows/" + url.PathEscape(uid)
-	var resp models.Workflow
-	if err := c.doJSON(ctx, http.MethodGet, endpoint, map[string]string{"namespace": namespace}, nil, &resp); err != nil {
+	resp, err := c.archivedWorkflow(ctx, namespace, uid)
+	if err != nil {
 		return nil, err
 	}
-	if resp.Metadata.Namespace != namespace {
-		return nil, fmt.Errorf("archived workflow namespace mismatch")
+	return &ArchivedWorkflow{UID: resp.Metadata.UID, Detail: workflowDetailFromModel(resp)}, nil
+}
+
+func (c *Client) archivedWorkflow(ctx context.Context, namespace, uid string) (models.Workflow, error) {
+	var resp models.Workflow
+	if err := c.doJSON(ctx, http.MethodGet, c.endpoint("archived-workflows", uid), map[string]string{"namespace": namespace}, nil, &resp); err != nil {
+		return models.Workflow{}, err
 	}
-	data := workflowDataFromModel(resp)
-	return &ArchivedWorkflow{UID: data.UID, Detail: data.Detail}, nil
+	if resp.Metadata.Namespace != namespace || resp.Metadata.UID != uid || resp.Metadata.Name == "" {
+		return models.Workflow{}, fmt.Errorf("archived workflow identity mismatch")
+	}
+	return resp, nil
 }
 
 func sortedParameters(parameters map[string]string) []string {
@@ -137,7 +145,7 @@ func sortedParameters(parameters map[string]string) []string {
 }
 
 func (c *Client) SubmitWorkflow(ctx context.Context, namespace, kind, name string, parameters map[string]string) (*WorkflowSummary, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/submit"
+	endpoint := c.endpoint("workflows", namespace, "submit")
 	body := models.WorkflowSubmitRequest{Namespace: namespace, ResourceKind: kind, ResourceName: name, SubmitOptions: models.SubmitOpts{Parameters: sortedParameters(parameters)}}
 	var resp models.Workflow
 	if err := c.doJSON(ctx, http.MethodPost, endpoint, nil, body, &resp); err != nil {
@@ -148,7 +156,7 @@ func (c *Client) SubmitWorkflow(ctx context.Context, namespace, kind, name strin
 }
 
 func (c *Client) ResubmitWorkflow(ctx context.Context, namespace, name string, memoized bool, parameters map[string]string) (*WorkflowSummary, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name) + "/resubmit"
+	endpoint := c.endpoint("workflows", namespace, name, "resubmit")
 	body := models.WorkflowResubmitRequest{Name: name, Namespace: namespace, Memoized: memoized, Parameters: sortedParameters(parameters)}
 	var resp models.Workflow
 	if err := c.doJSON(ctx, http.MethodPut, endpoint, nil, body, &resp); err != nil {
@@ -165,12 +173,12 @@ func (c *Client) SetWorkflowSuspended(ctx context.Context, namespace, name strin
 		action = "suspend"
 		body = models.WorkflowSuspendRequest{Name: name, Namespace: namespace}
 	}
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/" + url.PathEscape(name) + "/" + action
+	endpoint := c.endpoint("workflows", namespace, name, action)
 	return c.doJSON(ctx, http.MethodPut, endpoint, nil, body, nil)
 }
 
 func (c *Client) LintWorkflow(ctx context.Context, namespace string, manifest json.RawMessage) (*WorkflowSummary, error) {
-	endpoint := c.baseURL + "/api/v1/workflows/" + url.PathEscape(namespace) + "/lint"
+	endpoint := c.endpoint("workflows", namespace, "lint")
 	var resp models.Workflow
 	if err := c.doJSON(ctx, http.MethodPost, endpoint, nil, models.WorkflowLintRequest{Namespace: namespace, Workflow: manifest}, &resp); err != nil {
 		return nil, err
@@ -181,14 +189,14 @@ func (c *Client) LintWorkflow(ctx context.Context, namespace string, manifest js
 
 func (c *Client) LintWorkflowTemplate(ctx context.Context, namespace string, manifest json.RawMessage, cluster bool) (string, error) {
 	if cluster {
-		endpoint := c.baseURL + "/api/v1/cluster-workflow-templates/lint"
+		endpoint := c.endpoint("cluster-workflow-templates", "lint")
 		var resp models.ClusterWorkflowTemplate
 		if err := c.doJSON(ctx, http.MethodPost, endpoint, nil, models.ClusterWorkflowTemplateLintRequest{Template: manifest}, &resp); err != nil {
 			return "", err
 		}
 		return resp.Metadata.Name, nil
 	}
-	endpoint := c.baseURL + "/api/v1/workflow-templates/" + url.PathEscape(namespace) + "/lint"
+	endpoint := c.endpoint("workflow-templates", namespace, "lint")
 	var resp models.WorkflowTemplate
 	if err := c.doJSON(ctx, http.MethodPost, endpoint, nil, models.WorkflowTemplateLintRequest{Namespace: namespace, Template: manifest}, &resp); err != nil {
 		return "", err

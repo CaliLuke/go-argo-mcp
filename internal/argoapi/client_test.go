@@ -85,8 +85,13 @@ func TestRedirectCredentialIsAbsentFromActualExportedTelemetry(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
 	defer source.Close()
-	wrapped := loomotel.WrapHTTPClient(&http.Client{}, loomotel.HTTPClientConfig{ServiceName: "argo-api", MetricMode: loomotel.HTTPMetricModeOTelOnly})
-	client := New(Config{BaseURL: source.URL, Token: sentinel, HTTPClient: wrapped})
+	client := New(Config{BaseURL: source.URL, Token: sentinel, TLSServerName: "argo.example", WrapHTTPClient: func(base *http.Client) *http.Client {
+		transport, ok := base.Transport.(*http.Transport)
+		if !ok || transport.TLSClientConfig == nil || transport.TLSClientConfig.ServerName != "argo.example" || base.CheckRedirect == nil {
+			t.Fatal("wrapped before TLS and redirect configuration")
+		}
+		return loomotel.WrapHTTPClient(base, loomotel.HTTPClientConfig{ServiceName: "argo-api", MetricMode: loomotel.HTTPMetricModeOTelOnly})
+	}})
 	if _, err := client.ListWorkflows(context.Background(), "default", WorkflowFilters{}, 50, ""); err == nil {
 		t.Fatal("redirect returned success")
 	}
@@ -319,7 +324,7 @@ func TestCronWorkflowReadsModernSchedulesAndTimezone(t *testing.T) {
 
 func TestNextCronRunUsesEarliestScheduleInConfiguredTimezone(t *testing.T) {
 	now := time.Date(2026, time.September, 22, 16, 0, 0, 0, time.UTC)
-	got := nextCronRun([]string{"0 12 * * *", "0 10 * * *"}, "America/Los_Angeles", now)
+	got := nextCronRun([]string{"0 12 * * *", "0 10 * * *", "0 0 31 2 *"}, "America/Los_Angeles", now)
 	if got != "2026-09-22T17:00:00Z" {
 		t.Fatalf("unexpected next cron run: %q", got)
 	}
@@ -416,5 +421,55 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		t.Fatalf("encode response: %v", err)
+	}
+}
+
+func TestNextCronRunIgnoresIncompleteTimezone(t *testing.T) {
+	if got := nextCronRun([]string{"TZ=UTC", "CRON_TZ=UTC"}, "", time.Now()); got != "" {
+		t.Fatalf("unexpected time %q", got)
+	}
+}
+
+func TestMutationNoContentAndInvalidBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/retry") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte("<html>sign in</html>"))
+	}))
+	defer server.Close()
+	c := New(Config{BaseURL: server.URL})
+	if err := c.RetryWorkflow(t.Context(), "ns", "wf", false); err != nil {
+		t.Fatal(err)
+	}
+	var responseErr *ResponseError
+	if err := c.TerminateWorkflow(t.Context(), "ns", "wf"); !errors.As(err, &responseErr) || responseErr.StatusCode != 200 {
+		t.Fatalf("expected response error, got %v", err)
+	}
+}
+
+func TestReadRejectsMismatchedIdentities(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"metadata":{"name":"other","namespace":"ns","uid":"other"},"items":[{"metadata":{"namespace":"foreign"}}]}`))
+	}))
+	defer server.Close()
+	c := New(Config{BaseURL: server.URL})
+	if _, err := c.GetWorkflowData(t.Context(), "ns", "wf"); !errors.Is(err, ErrWorkflowIdentityMismatch) {
+		t.Fatalf("workflow lookup = %v", err)
+	}
+	if _, err := c.GetArchivedWorkflow(t.Context(), "ns", "uid"); err == nil {
+		t.Error("accepted wrong archive UID")
+	}
+	if _, err := c.ListArchivedWorkflows(t.Context(), "ns", "", "", 1, ""); err == nil {
+		t.Error("accepted wrong archive namespace")
+	}
+}
+
+func TestRenderParameterRetainsExactNumbers(t *testing.T) {
+	for _, raw := range []string{"9007199254740993", `{"id":9007199254740993}`} {
+		if got := renderParameterJSON(json.RawMessage(raw)); got != raw {
+			t.Errorf("got %q want %q", got, raw)
+		}
 	}
 }

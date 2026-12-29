@@ -20,7 +20,6 @@ import (
 
 const (
 	defaultLimit         = 50
-	defaultLogMaxLines   = 200
 	defaultCronHistLimit = 10
 	maximumListLimit     = 200
 )
@@ -58,10 +57,7 @@ type ArgoServiceConfig struct {
 }
 
 func NewArgoService(config ArgoServiceConfig) *ArgoService {
-	namespace := config.DefaultNamespace
-	if namespace == "" {
-		namespace = "default"
-	}
+	namespace := stringDefault(config.DefaultNamespace, "default")
 	confirmations := config.Confirmations
 	if confirmations == nil {
 		confirmations = confirmation.New(confirmation.Config{})
@@ -92,8 +88,8 @@ func normalizedKubernetesDiagnostics(value KubernetesDiagnostics) KubernetesDiag
 }
 
 func (s *ArgoService) ListWorkflows(ctx context.Context, payload *genargo.ListWorkflowsPayload) (*genargo.ListWorkflowsResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, err := s.namespace(payload.Namespace)
+	if err != nil {
 		return nil, err
 	}
 	filters := argoapi.WorkflowFilters{
@@ -118,49 +114,25 @@ func (s *ArgoService) ListWorkflows(ctx context.Context, payload *genargo.ListWo
 
 	workflows := make([]*genargo.WorkflowSummary, 0, len(page.Items))
 	for _, item := range page.Items {
-		summary := &genargo.WorkflowSummary{
-			Name:      item.Name,
-			Namespace: item.Namespace,
-			Status:    item.Status,
-		}
-		if item.Progress != "" {
-			summary.Progress = strPtr(item.Progress)
-		}
-		if item.StartedAt != "" {
-			summary.StartedAt = strPtr(item.StartedAt)
-		}
-		if item.FinishedAt != "" {
-			summary.FinishedAt = strPtr(item.FinishedAt)
-		}
-		if duration := formatDuration(item.StartedAt, item.FinishedAt); duration != "" {
-			summary.Duration = strPtr(duration)
-		}
-		workflows = append(workflows, summary)
+		workflows = append(workflows, workflowSummary(&item))
 	}
-	res := &genargo.ListWorkflowsResult{
-		Workflows: workflows,
-		Count:     len(workflows),
-		Namespace: strPtr(namespace),
-		Source:    "argo",
-		HasMore:   page.Continue != "",
-	}
-	if page.Continue != "" {
-		res.Continue = strPtr(page.Continue)
-	}
-	setPtr(&res.Status, filters.Status)
-	setPtr(&res.LabelSelector, filters.LabelSelector)
-	setPtr(&res.NamePrefix, filters.NamePrefix)
-	return res, nil
+	return &genargo.ListWorkflowsResult{
+		Workflows:     workflows,
+		Count:         len(workflows),
+		Namespace:     &namespace,
+		Source:        "argo",
+		HasMore:       page.Continue != "",
+		Continue:      optional(page.Continue),
+		Status:        optional(filters.Status),
+		LabelSelector: optional(filters.LabelSelector),
+		NamePrefix:    optional(filters.NamePrefix),
+	}, nil
 }
 
 func (s *ArgoService) GetWorkflow(ctx context.Context, payload *genargo.GetWorkflowPayload) (*genargo.WorkflowDetailResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
-	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
 	}
 
 	client, err := s.requireClient()
@@ -172,127 +144,115 @@ func (s *ArgoService) GetWorkflow(ctx context.Context, payload *genargo.GetWorkf
 		return nil, mapArgoError(err, argoTarget{action: "get", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
 	}
 
-	res := &genargo.WorkflowDetailResult{
-		Name:        detail.Summary.Name,
-		Namespace:   detail.Summary.Namespace,
-		Status:      coalesce(detail.Summary.Status, "Unknown"),
+	return workflowDetailResult(detail), nil
+}
+
+func workflowDetailResult(detail *argoapi.WorkflowDetail) *genargo.WorkflowDetailResult {
+	item := detail.Summary
+	return &genargo.WorkflowDetailResult{
+		Name:        item.Name,
+		Namespace:   item.Namespace,
+		Status:      stringDefault(item.Status, "Unknown"),
+		Progress:    optional(item.Progress),
+		StartedAt:   optional(item.StartedAt),
+		FinishedAt:  optional(item.FinishedAt),
+		Duration:    formatDuration(item.StartedAt, item.FinishedAt),
+		Message:     optional(detail.Message),
 		Labels:      detail.Labels,
 		Annotations: detail.Annotations,
 		Parameters:  detail.Parameters,
 		Outputs:     detail.Outputs,
 	}
-	if detail.Summary.Progress != "" {
-		res.Progress = strPtr(detail.Summary.Progress)
-	}
-	if detail.Summary.StartedAt != "" {
-		res.StartedAt = strPtr(detail.Summary.StartedAt)
-	}
-	if detail.Summary.FinishedAt != "" {
-		res.FinishedAt = strPtr(detail.Summary.FinishedAt)
-	}
-	if detail.Message != "" {
-		res.Message = strPtr(detail.Message)
-	}
-	if duration := formatDuration(detail.Summary.StartedAt, detail.Summary.FinishedAt); duration != "" {
-		res.Duration = strPtr(duration)
-	}
-	return res, nil
 }
 
 func (s *ArgoService) TerminateWorkflow(ctx context.Context, payload *genargo.TerminateWorkflowPayload) (*genargo.ActionResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(payload.Name)
 	reason := strings.TrimSpace(payload.Reason)
-	if name == "" || reason == "" {
-		return nil, fmt.Errorf("name and reason are required")
+	if reason == "" {
+		return nil, invalidInput("reason is required")
 	}
-	dryRun := boolPtrDefault(payload.DryRun, true)
-	token := stringPtrValue(payload.ConfirmationToken)
-
 	if !s.policy.AllowMutations || !s.policy.AllowDestructive {
-		return deniedActionResult("terminate_workflow", "MCP_ALLOW_MUTATIONS+MCP_ALLOW_DESTRUCTIVE", namespace, name), nil
+		return deniedActionResult("terminate_workflow", true, namespace, name), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
-	if dryRun {
-		confirmationToken, err := s.confirmations.Issue("terminate_workflow:"+reason, namespace, name)
-		if err != nil {
-			return nil, genargo.MakeConfirmationInvalid(err)
-		}
+	scope := "terminate_workflow:" + reason
+	if payload.DryRun == nil || *payload.DryRun {
 		res := actionResult("dry_run", fmt.Sprintf("Termination preview generated for Workflow %q in namespace %q; no Argo request was made.", name, namespace), namespace, name)
-		res.Preview = strPtr(fmt.Sprintf("Would terminate Workflow %q in namespace %q for reason %q.", name, namespace, reason))
-		res.Instructions = strPtr("Call terminate_workflow once with the same name, namespace, and reason, dry_run=false, and the returned confirmation_token.")
-		res.ConfirmationToken = strPtr(confirmationToken)
-		res.Reason = strPtr(reason)
+		res.Preview = new(fmt.Sprintf("Would terminate Workflow %q in namespace %q for reason %q.", name, namespace, reason))
+		res.Reason = &reason
+		s.previewInstructions(res, "terminate_workflow", "reason", scope)
 		return res, nil
 	}
-	if s.policy.RequireConfirmation && !s.confirmations.Consume(token, "terminate_workflow:"+reason, namespace, name) {
-		err := genargo.MakeConfirmationInvalid(fmt.Errorf("invalid confirmation token for terminate_workflow %s/%s", namespace, name))
-		return nil, loom.WithErrorRemedy(err, &loom.ErrorRemedy{
-			Code:        "argo.confirmation.refresh",
-			SafeMessage: fmt.Sprintf("Confirmation for Workflow %q in namespace %q is invalid, expired, already used, or scoped to different inputs.", name, namespace),
-			RetryHint:   "Run terminate_workflow again with the same name, namespace, and reason in dry-run mode, then use the new confirmation_token once. No Argo request was made.",
-		})
+	if s.policy.RequireConfirmation && !s.confirmations.Consume(stringPtrValue(payload.ConfirmationToken), scope, namespace, name) {
+		return nil, invalidConfirmation("terminate_workflow", "reason", namespace, name)
 	}
 	if err := client.TerminateWorkflow(ctx, namespace, name); err != nil {
 		return nil, mapMutationError(err, argoTarget{action: "terminate", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
 	}
 	res := actionResult("ok", fmt.Sprintf("Workflow %q in namespace %q was terminated.", name, namespace), namespace, name)
-	res.Reason = strPtr(reason)
+	res.Reason = &reason
 	return res, nil
 }
 
 func (s *ArgoService) RetryWorkflow(ctx context.Context, payload *genargo.RetryWorkflowPayload) (*genargo.ActionResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
-	}
-	restartSuccessful := boolPtrDefault(payload.RestartSuccessful, false)
-	dryRun := boolPtrDefault(payload.DryRun, true)
 	if !s.policy.AllowMutations || !s.policy.AllowDestructive {
-		return deniedActionResult("retry_workflow", "MCP_ALLOW_MUTATIONS+MCP_ALLOW_DESTRUCTIVE", namespace, name), nil
+		return deniedActionResult("retry_workflow", true, namespace, name), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
-	actionScope := fmt.Sprintf("retry_workflow:restart_successful=%t", restartSuccessful)
-	if dryRun {
-		confirmationToken, err := s.confirmations.Issue(actionScope, namespace, name)
-		if err != nil {
-			return nil, genargo.MakeConfirmationInvalid(err)
-		}
+	restartSuccessful := payload.RestartSuccessful != nil && *payload.RestartSuccessful
+	scope := fmt.Sprintf("retry_workflow:restart_successful=%t", restartSuccessful)
+	if payload.DryRun == nil || *payload.DryRun {
 		res := actionResult("dry_run", fmt.Sprintf("Retry preview generated for Workflow %q in namespace %q; no Argo request was made.", name, namespace), namespace, name)
-		res.Preview = strPtr(fmt.Sprintf("Would retry Workflow %q in namespace %q with restart_successful=%t.", name, namespace, restartSuccessful))
-		res.Instructions = strPtr("Call retry_workflow once with the same name, namespace, and restart_successful, dry_run=false, and the returned confirmation_token.")
-		res.ConfirmationToken = strPtr(confirmationToken)
-		res.RestartSuccessful = boolPtr(restartSuccessful)
+		res.Preview = new(fmt.Sprintf("Would retry Workflow %q in namespace %q with restart_successful=%t.", name, namespace, restartSuccessful))
+		res.RestartSuccessful = &restartSuccessful
+		s.previewInstructions(res, "retry_workflow", "restart_successful", scope)
 		return res, nil
 	}
-	if s.policy.RequireConfirmation && !s.confirmations.Consume(stringPtrValue(payload.ConfirmationToken), actionScope, namespace, name) {
-		err := genargo.MakeConfirmationInvalid(fmt.Errorf("invalid confirmation token for retry_workflow %s/%s", namespace, name))
-		return nil, loom.WithErrorRemedy(err, &loom.ErrorRemedy{Code: "argo.confirmation.refresh", SafeMessage: fmt.Sprintf("Confirmation for Workflow %q in namespace %q is invalid, expired, already used, or scoped to different retry inputs.", name, namespace), RetryHint: "Run retry_workflow again with the same name, namespace, and restart_successful in dry-run mode, then use the new confirmation_token once. No Argo request was made."})
+	if s.policy.RequireConfirmation && !s.confirmations.Consume(stringPtrValue(payload.ConfirmationToken), scope, namespace, name) {
+		return nil, invalidConfirmation("retry_workflow", "restart_successful", namespace, name)
 	}
 	if err := client.RetryWorkflow(ctx, namespace, name, restartSuccessful); err != nil {
 		return nil, mapMutationError(err, argoTarget{action: "retry", resource: "Workflow", namespace: namespace, name: name, listTool: "list_workflows"})
 	}
 	res := actionResult("ok", fmt.Sprintf("Retry was initiated for Workflow %q in namespace %q.", name, namespace), namespace, name)
-	res.RestartSuccessful = boolPtr(restartSuccessful)
+	res.RestartSuccessful = &restartSuccessful
 	return res, nil
 }
 
+func (s *ArgoService) previewInstructions(res *genargo.ActionResult, tool, field, scope string) {
+	instructions := fmt.Sprintf("Call %s once with the same name, namespace, and %s, dry_run=false", tool, field)
+	if s.policy.RequireConfirmation {
+		res.ConfirmationToken = new(s.confirmations.Issue(scope, *res.Namespace, *res.Name))
+		instructions += ", and the returned confirmation_token"
+	}
+	res.Instructions = new(instructions + ".")
+}
+
+func invalidConfirmation(tool, field, namespace, name string) error {
+	err := genargo.MakeConfirmationInvalid(fmt.Errorf("invalid confirmation token for %s %s/%s", tool, namespace, name))
+	return loom.WithErrorRemedy(err, &loom.ErrorRemedy{
+		Code:        "argo.confirmation.refresh",
+		SafeMessage: fmt.Sprintf("Confirmation for Workflow %q in namespace %q is invalid, expired, already used, or scoped to different inputs.", name, namespace),
+		RetryHint:   fmt.Sprintf("Run %s again with the same name, namespace, and %s in dry-run mode, then use the new confirmation_token once. No Argo request was made.", tool, field),
+	})
+}
+
 func (s *ArgoService) ListCronWorkflows(ctx context.Context, payload *genargo.ListCronWorkflowsPayload) (*genargo.ListCronWorkflowsResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, err := s.namespace(payload.Namespace)
+	if err != nil {
 		return nil, err
 	}
 	suspended := payload.Suspended
@@ -311,43 +271,30 @@ func (s *ArgoService) ListCronWorkflows(ctx context.Context, payload *genargo.Li
 	}
 	out := make([]*genargo.CronWorkflowSummary, 0, len(page.Items))
 	for _, item := range page.Items {
-		summary := &genargo.CronWorkflowSummary{Name: item.Name, Namespace: item.Namespace}
-		if item.Schedule != "" {
-			summary.Schedule = strPtr(item.Schedule)
-		}
-		if len(item.Schedules) > 0 {
-			summary.Schedules = item.Schedules
-		}
-		if item.Timezone != "" {
-			summary.Timezone = strPtr(item.Timezone)
-		}
-		summary.Suspended = boolPtr(item.Suspended)
-		out = append(out, summary)
+		out = append(out, &genargo.CronWorkflowSummary{
+			Name:      item.Name,
+			Namespace: item.Namespace,
+			Schedule:  optional(item.Schedule),
+			Schedules: item.Schedules,
+			Timezone:  optional(item.Timezone),
+			Suspended: &item.Suspended,
+		})
 	}
-	res := &genargo.ListCronWorkflowsResult{
+	return &genargo.ListCronWorkflowsResult{
 		CronWorkflows: out,
 		Count:         len(out),
-		Namespace:     strPtr(namespace),
+		Namespace:     &namespace,
 		Source:        "argo",
 		HasMore:       page.Continue != "",
-	}
-	if page.Continue != "" {
-		res.Continue = strPtr(page.Continue)
-	}
-	if suspended != nil {
-		res.Suspended = suspended
-	}
-	return res, nil
+		Continue:      optional(page.Continue),
+		Suspended:     suspended,
+	}, nil
 }
 
 func (s *ArgoService) GetCronWorkflow(ctx context.Context, payload *genargo.GetCronWorkflowPayload) (*genargo.CronWorkflowDetailResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
-	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -357,41 +304,26 @@ func (s *ArgoService) GetCronWorkflow(ctx context.Context, payload *genargo.GetC
 	if err != nil {
 		return nil, mapArgoError(err, argoTarget{action: "get", resource: "CronWorkflow", namespace: namespace, name: name, listTool: "list_cron_workflows"})
 	}
-	res := &genargo.CronWorkflowDetailResult{
-		Name:      item.Name,
-		Source:    "argo",
-		Namespace: strPtr(item.Namespace),
-		Suspended: boolPtr(item.Suspended),
-	}
-	if item.Schedule != "" {
-		res.Schedule = strPtr(item.Schedule)
-	}
-	if len(item.Schedules) > 0 {
-		res.Schedules = item.Schedules
-	}
-	if item.Timezone != "" {
-		res.Timezone = strPtr(item.Timezone)
-	}
-	if item.LastScheduledTime != "" {
-		res.LastScheduledTime = strPtr(item.LastScheduledTime)
-	}
-	if item.NextScheduledTime != "" {
-		res.NextScheduledTime = strPtr(item.NextScheduledTime)
-	}
-	return res, nil
+	return &genargo.CronWorkflowDetailResult{
+		Name:              item.Name,
+		Source:            "argo",
+		Namespace:         &item.Namespace,
+		Suspended:         &item.Suspended,
+		Schedule:          optional(item.Schedule),
+		Schedules:         item.Schedules,
+		Timezone:          optional(item.Timezone),
+		LastScheduledTime: optional(item.LastScheduledTime),
+		NextScheduledTime: optional(item.NextScheduledTime),
+	}, nil
 }
 
 func (s *ArgoService) ToggleCronSuspension(ctx context.Context, payload *genargo.ToggleCronSuspensionPayload) (*genargo.ActionResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
-	}
 	if !s.policy.AllowMutations {
-		return deniedActionResult("toggle_cron_suspension", "MCP_ALLOW_MUTATIONS", namespace, name), nil
+		return deniedActionResult("toggle_cron_suspension", false, namespace, name), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -404,8 +336,8 @@ func (s *ArgoService) ToggleCronSuspension(ctx context.Context, payload *genargo
 }
 
 func (s *ArgoService) ListWorkflowTemplates(ctx context.Context, payload *genargo.ListWorkflowTemplatesPayload) (*genargo.ListWorkflowTemplatesResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, err := s.namespace(payload.Namespace)
+	if err != nil {
 		return nil, err
 	}
 	labelSelector := stringPtrValue(payload.LabelSelector)
@@ -424,39 +356,25 @@ func (s *ArgoService) ListWorkflowTemplates(ctx context.Context, payload *genarg
 	}
 	out := make([]*genargo.TemplateSummary, 0, len(page.Items))
 	for _, item := range page.Items {
-		summary := &genargo.TemplateSummary{Name: item.Name}
-		if item.Namespace != "" {
-			summary.Namespace = strPtr(item.Namespace)
-		}
-		if item.Entrypoint != "" {
-			summary.Entrypoint = strPtr(item.Entrypoint)
-		}
-		out = append(out, summary)
+		out = append(out, &genargo.TemplateSummary{
+			Name: item.Name, Namespace: optional(item.Namespace), Entrypoint: optional(item.Entrypoint),
+		})
 	}
-	res := &genargo.ListWorkflowTemplatesResult{
-		Templates: out,
-		Count:     len(out),
-		Namespace: strPtr(namespace),
-		Source:    "argo",
-		HasMore:   page.Continue != "",
-	}
-	if page.Continue != "" {
-		res.Continue = strPtr(page.Continue)
-	}
-	if labelSelector != "" {
-		res.LabelSelector = strPtr(labelSelector)
-	}
-	return res, nil
+	return &genargo.ListWorkflowTemplatesResult{
+		Templates:     out,
+		Count:         len(out),
+		Namespace:     &namespace,
+		Source:        "argo",
+		HasMore:       page.Continue != "",
+		Continue:      optional(page.Continue),
+		LabelSelector: optional(labelSelector),
+	}, nil
 }
 
 func (s *ArgoService) GetWorkflowTemplate(ctx context.Context, payload *genargo.GetWorkflowTemplatePayload) (*genargo.WorkflowTemplateDetailResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
-	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -466,18 +384,13 @@ func (s *ArgoService) GetWorkflowTemplate(ctx context.Context, payload *genargo.
 	if err != nil {
 		return nil, mapArgoError(err, argoTarget{action: "get", resource: "WorkflowTemplate", namespace: namespace, name: name, listTool: "list_workflow_templates"})
 	}
-	res := &genargo.WorkflowTemplateDetailResult{
+	return &genargo.WorkflowTemplateDetailResult{
 		Name:          item.Name,
 		Source:        "argo",
 		TemplateNames: item.TemplateNames,
-	}
-	if item.Namespace != "" {
-		res.Namespace = strPtr(item.Namespace)
-	}
-	if item.Entrypoint != "" {
-		res.Entrypoint = strPtr(item.Entrypoint)
-	}
-	return res, nil
+		Entrypoint:    optional(item.Entrypoint),
+		Namespace:     optional(item.Namespace),
+	}, nil
 }
 
 func (s *ArgoService) ListClusterWorkflowTemplates(ctx context.Context, payload *genargo.ListClusterWorkflowTemplatesPayload) (*genargo.ListClusterWorkflowTemplatesResult, error) {
@@ -497,31 +410,22 @@ func (s *ArgoService) ListClusterWorkflowTemplates(ctx context.Context, payload 
 	}
 	out := make([]*genargo.ClusterWorkflowTemplateSummary, 0, len(page.Items))
 	for _, item := range page.Items {
-		summary := &genargo.ClusterWorkflowTemplateSummary{Name: item.Name}
-		if item.Entrypoint != "" {
-			summary.Entrypoint = strPtr(item.Entrypoint)
-		}
-		out = append(out, summary)
+		out = append(out, &genargo.ClusterWorkflowTemplateSummary{Name: item.Name, Entrypoint: optional(item.Entrypoint)})
 	}
-	res := &genargo.ListClusterWorkflowTemplatesResult{
-		Templates: out,
-		Count:     len(out),
-		Source:    "argo",
-		HasMore:   page.Continue != "",
-	}
-	if page.Continue != "" {
-		res.Continue = strPtr(page.Continue)
-	}
-	if labelSelector != "" {
-		res.LabelSelector = strPtr(labelSelector)
-	}
-	return res, nil
+	return &genargo.ListClusterWorkflowTemplatesResult{
+		Templates:     out,
+		Count:         len(out),
+		Source:        "argo",
+		HasMore:       page.Continue != "",
+		Continue:      optional(page.Continue),
+		LabelSelector: optional(labelSelector),
+	}, nil
 }
 
 func (s *ArgoService) GetClusterWorkflowTemplate(ctx context.Context, payload *genargo.GetClusterWorkflowTemplatePayload) (*genargo.ClusterWorkflowTemplateDetailResult, error) {
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
+	name, err := resourceName(payload.Name)
+	if err != nil {
+		return nil, err
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -531,25 +435,18 @@ func (s *ArgoService) GetClusterWorkflowTemplate(ctx context.Context, payload *g
 	if err != nil {
 		return nil, mapArgoError(err, argoTarget{action: "get", resource: "ClusterWorkflowTemplate", name: name, listTool: "list_cluster_workflow_templates"})
 	}
-	res := &genargo.ClusterWorkflowTemplateDetailResult{
+	return &genargo.ClusterWorkflowTemplateDetailResult{
 		Name:          item.Name,
 		Source:        "argo",
 		TemplateNames: item.TemplateNames,
-	}
-	if item.Entrypoint != "" {
-		res.Entrypoint = strPtr(item.Entrypoint)
-	}
-	return res, nil
+		Entrypoint:    optional(item.Entrypoint),
+	}, nil
 }
 
 func (s *ArgoService) GetCronHistory(ctx context.Context, payload *genargo.GetCronHistoryPayload) (*genargo.CronHistoryResult, error) {
-	namespace := s.namespace(payload.Namespace)
-	if err := s.authorizeNamespace(namespace); err != nil {
+	namespace, name, err := s.resource(payload.Namespace, payload.Name)
+	if err != nil {
 		return nil, err
-	}
-	name := strings.TrimSpace(payload.Name)
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
 	}
 	limit, err := collectionLimit(payload.Limit, defaultCronHistLimit)
 	if err != nil {
@@ -566,33 +463,23 @@ func (s *ArgoService) GetCronHistory(ctx context.Context, payload *genargo.GetCr
 	}
 	out := make([]*genargo.CronHistoryEntry, 0, len(page.Items))
 	for _, entry := range page.Items {
-		item := &genargo.CronHistoryEntry{Name: entry.Name}
-		if entry.Status != "" {
-			item.Status = strPtr(entry.Status)
-		}
-		if entry.StartedAt != "" {
-			item.StartedAt = strPtr(entry.StartedAt)
-		}
-		if entry.FinishedAt != "" {
-			item.FinishedAt = strPtr(entry.FinishedAt)
-		}
-		if duration := formatDuration(entry.StartedAt, entry.FinishedAt); duration != "" {
-			item.Duration = strPtr(duration)
-		}
-		out = append(out, item)
+		out = append(out, &genargo.CronHistoryEntry{
+			Name:       entry.Name,
+			Status:     optional(entry.Status),
+			StartedAt:  optional(entry.StartedAt),
+			FinishedAt: optional(entry.FinishedAt),
+			Duration:   formatDuration(entry.StartedAt, entry.FinishedAt),
+		})
 	}
-	res := &genargo.CronHistoryResult{
+	return &genargo.CronHistoryResult{
 		Name:      name,
-		Namespace: strPtr(namespace),
+		Namespace: &namespace,
 		History:   out,
 		Count:     len(out),
 		Source:    "argo",
 		HasMore:   page.Continue != "",
-	}
-	if page.Continue != "" {
-		res.Continue = strPtr(page.Continue)
-	}
-	return res, nil
+		Continue:  optional(page.Continue),
+	}, nil
 }
 
 func collectionLimit(limit, defaultValue int) (int, error) {
@@ -600,7 +487,7 @@ func collectionLimit(limit, defaultValue int) (int, error) {
 		return defaultValue, nil
 	}
 	if limit < 0 || limit > maximumListLimit {
-		return 0, fmt.Errorf("limit must be between 1 and %d", maximumListLimit)
+		return 0, invalidInput(fmt.Sprintf("limit must be between 1 and %d", maximumListLimit))
 	}
 	return limit, nil
 }
@@ -612,17 +499,8 @@ func pointerValue(value *string) string {
 	return *value
 }
 
-func (s *ArgoService) namespace(v *string) string {
-	if value := stringPtrValue(v); value != "" {
-		return value
-	}
-	return s.defaultNamespace
-}
-
-func (s *ArgoService) enabled() bool { return s.client != nil && s.client.Enabled() }
-
 func (s *ArgoService) requireClient() (*argoapi.Client, error) {
-	if !s.enabled() {
+	if !s.client.Enabled() {
 		return nil, genargo.MakeConfigurationError(fmt.Errorf("ARGO_BASE_URL is required"))
 	}
 	return s.client, nil
@@ -765,14 +643,36 @@ func mapMutationError(err error, target argoTarget) error {
 	return mapped
 }
 
-func (s *ArgoService) authorizeNamespace(namespace string) error {
+func (s *ArgoService) namespace(value *string) (string, error) {
+	namespace := stringDefault(pointerValue(value), s.defaultNamespace)
+	if len(namespace) > 63 || strings.Contains(namespace, ".") || !argoapi.ValidPodName(namespace) {
+		return "", invalidInput("an exact Kubernetes namespace is required")
+	}
 	if namespaceInList(namespace, s.policy.DeniedNamespaces) {
-		return namespaceDeniedError(namespace, fmt.Errorf("namespace %q is explicitly denied", namespace))
+		return "", namespaceDeniedError(namespace, fmt.Errorf("namespace %q is explicitly denied", namespace))
 	}
 	if len(s.policy.AllowedNamespaces) > 0 && !namespaceInList(namespace, s.policy.AllowedNamespaces) {
-		return namespaceDeniedError(namespace, fmt.Errorf("namespace %q is not in the allow list", namespace))
+		return "", namespaceDeniedError(namespace, fmt.Errorf("namespace %q is not in the allow list", namespace))
 	}
-	return nil
+	return namespace, nil
+}
+
+func (s *ArgoService) resource(ns *string, rawName string) (string, string, error) {
+	namespace, err := s.namespace(ns)
+	if err != nil {
+		return "", "", err
+	}
+	name, err := resourceName(rawName)
+	return namespace, name, err
+}
+
+func resourceName(rawName string) (string, error) {
+	name := strings.TrimSpace(rawName)
+	// Argo resources and pods use the same DNS subdomain syntax.
+	if !argoapi.ValidPodName(name) {
+		return "", invalidInput("an exact Kubernetes resource name is required")
+	}
+	return name, nil
 }
 
 func namespaceDeniedError(namespace string, cause error) error {
@@ -794,58 +694,40 @@ func namespaceInList(namespace string, entries []string) bool {
 }
 
 func actionResult(status, message, namespace, name string) *genargo.ActionResult {
-	res := &genargo.ActionResult{
-		Status:  status,
-		Message: message,
+	return &genargo.ActionResult{
+		Status:    status,
+		Message:   message,
+		Namespace: &namespace,
+		Name:      &name,
 	}
-	if namespace != "" {
-		res.Namespace = strPtr(namespace)
-	}
-	if name != "" {
-		res.Name = strPtr(name)
-	}
-	return res
 }
 
-func deniedActionResult(toolName, setting, namespace, name string) *genargo.ActionResult {
+func deniedActionResult(toolName string, destructive bool, namespace, name string) *genargo.ActionResult {
 	res := actionResult("denied", fmt.Sprintf("%s is disabled by server policy.", toolName), namespace, name)
-	if setting == "MCP_ALLOW_MUTATIONS+MCP_ALLOW_DESTRUCTIVE" {
-		res.Instructions = strPtr("Ask the server operator to set MCP_ALLOW_MUTATIONS=true and MCP_ALLOW_DESTRUCTIVE=true and restart the server. No Argo request was made.")
-	} else {
-		res.Instructions = strPtr(fmt.Sprintf("Ask the server operator to set %s=true and restart the server. No Argo request was made.", setting))
+	settings := "MCP_ALLOW_MUTATIONS=true"
+	if destructive {
+		settings += " and MCP_ALLOW_DESTRUCTIVE=true"
 	}
+	res.Instructions = new("Ask the server operator to set " + settings + " and restart the server. No Argo request was made.")
 	return res
 }
 
-func filterLogs(entries []argoapi.WorkflowLogEntry, search string) []argoapi.WorkflowLogEntry {
-	lowered := strings.ToLower(search)
-	out := make([]argoapi.WorkflowLogEntry, 0, len(entries))
-	for _, entry := range entries {
-		if strings.Contains(strings.ToLower(entry.Content), lowered) || strings.Contains(strings.ToLower(entry.PodName), lowered) {
-			out = append(out, entry)
-		}
-	}
-	return out
-}
-
-func formatDuration(startedAt, finishedAt string) string {
-	if startedAt == "" {
-		return ""
-	}
+func formatDuration(startedAt, finishedAt string) *string {
 	start, err := time.Parse(time.RFC3339, startedAt)
 	if err != nil {
-		return ""
+		return nil
 	}
-	end := time.Now().UTC()
+	end := time.Now()
 	if finishedAt != "" {
-		if parsed, err := time.Parse(time.RFC3339, finishedAt); err == nil {
-			end = parsed
+		end, err = time.Parse(time.RFC3339, finishedAt)
+		if err != nil {
+			return nil
 		}
 	}
 	if end.Before(start) {
-		return ""
+		return nil
 	}
-	return end.Sub(start).Truncate(time.Second).String()
+	return new(end.Sub(start).Truncate(time.Second).String())
 }
 
 func suspensionVerb(suspend bool) string {
@@ -862,14 +744,8 @@ func suspensionAction(suspend bool) string {
 	return "resume"
 }
 
-func strPtr(value string) *string { return &value }
-func boolPtr(value bool) *bool    { return &value }
-
 func stringPtrValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return strings.TrimSpace(*value)
+	return strings.TrimSpace(pointerValue(value))
 }
 
 func stringDefault(value, fallback string) string {
@@ -877,20 +753,4 @@ func stringDefault(value, fallback string) string {
 		return got
 	}
 	return fallback
-}
-
-func boolPtrDefault(value *bool, fallback bool) bool {
-	if value != nil {
-		return *value
-	}
-	return fallback
-}
-
-func coalesce(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

@@ -17,20 +17,18 @@ import (
 const maxManifestBytes = 256 << 10
 
 func (s *ArgoService) GetWorkflowNodes(ctx context.Context, p *genargo.GetWorkflowNodesPayload) (*genargo.WorkflowNodesResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, name, err := s.resource(p.Namespace, p.Name)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Name) == "" {
-		return nil, invalidInput("name is required")
-	}
+
 	limit, err := boundedDiagnostic(p.Offset, p.Limit)
 	if err != nil {
 		return nil, err
 	}
-	wf, err := s.lookupWorkflowData(ctx, ns, p.Name, pointerValue(p.ArchiveUID))
+	wf, err := s.lookupWorkflowData(ctx, ns, name, pointerValue(p.ArchiveUID))
 	if err != nil {
-		return nil, mapNewArgoError(err, argoTarget{action: "get nodes for", resource: "Workflow", namespace: ns, name: p.Name, listTool: "list_workflows"})
+		return nil, mapNewArgoError(err, argoTarget{action: "get nodes for", resource: "Workflow", namespace: ns, name: name, listTool: "list_workflows"})
 	}
 	phase, nodeID := pointerValue(p.Phase), pointerValue(p.NodeID)
 	nodes := append([]argoapi.WorkflowNode(nil), wf.Nodes...)
@@ -47,20 +45,17 @@ func (s *ArgoService) GetWorkflowNodes(ctx context.Context, p *genargo.GetWorkfl
 	fields := false
 	for _, n := range page {
 		id, ti := truncateUTF8(n.ID, 256)
-		name, tn := truncateUTF8(n.Name, 1024)
+		nodeName, tn := truncateUTF8(n.Name, 1024)
 		typ, tt := truncateUTF8(n.Type, 256)
 		fields = fields || ti || tn || tt
-		children := append(make([]string, 0, len(n.Children)), n.Children...)
-		if len(children) > 200 {
-			children = children[:200]
-			fields = true
-		}
+		children := make([]string, min(len(n.Children), 200))
+		fields = fields || len(n.Children) > len(children)
 		for i := range children {
 			var tr bool
-			children[i], tr = truncateUTF8(children[i], 256)
+			children[i], tr = truncateUTF8(n.Children[i], 256)
 			fields = fields || tr
 		}
-		r := &genargo.WorkflowNodeSummary{ID: id, Name: name, Type: typ, Children: children}
+		r := &genargo.WorkflowNodeSummary{ID: id, Name: nodeName, Type: typ, Children: children}
 		setString(&r.DisplayName, n.DisplayName, 1024, &fields)
 		setString(&r.Phase, n.Phase, 256, &fields)
 		setString(&r.TemplateName, n.TemplateName, 1024, &fields)
@@ -81,30 +76,25 @@ func (s *ArgoService) GetWorkflowNodes(ctx context.Context, p *genargo.GetWorkfl
 		res.NextOffset = &next
 	}
 	if res.Truncated {
-		res.Note = strPtr("Results are bounded; truncated indicates another page or shortened diagnostic fields.")
+		res.Note = new("Results are bounded; truncated indicates another page or shortened diagnostic fields.")
 	}
 	return res, nil
 }
 
 func (s *ArgoService) GetWorkflowArtifacts(ctx context.Context, p *genargo.GetWorkflowArtifactsPayload) (*genargo.WorkflowArtifactsResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, name, err := s.resource(p.Namespace, p.Name)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Name) == "" {
-		return nil, invalidInput("name is required")
-	}
+
 	limit, err := boundedDiagnostic(p.Offset, p.Limit)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.requireClient()
+	archiveUID := pointerValue(p.ArchiveUID)
+	wf, err := s.lookupWorkflowData(ctx, ns, name, archiveUID)
 	if err != nil {
-		return nil, err
-	}
-	wf, err := s.lookupWorkflowData(ctx, ns, p.Name, pointerValue(p.ArchiveUID))
-	if err != nil {
-		return nil, mapNewArgoError(err, argoTarget{action: "get artifacts for", resource: "Workflow", namespace: ns, name: p.Name, listTool: "list_workflows"})
+		return nil, mapNewArgoError(err, argoTarget{action: "get artifacts for", resource: "Workflow", namespace: ns, name: name, listTool: "list_workflows"})
 	}
 	type item struct {
 		node, direction string
@@ -138,19 +128,19 @@ func (s *ArgoService) GetWorkflowArtifacts(ctx context.Context, p *genargo.GetWo
 	fields := false
 	for _, it := range page {
 		node, tn := truncateUTF8(it.node, 256)
-		name, ta := truncateUTF8(it.artifact.Name, 256)
+		artifactName, ta := truncateUTF8(it.artifact.Name, 256)
 		path, tp := truncateUTF8(it.artifact.Path, 1024)
 		fields = fields || tn || ta || tp
-		r := &genargo.WorkflowArtifactSummary{Name: name, NodeID: node, Direction: it.direction, Optional: it.artifact.Optional}
+		r := &genargo.WorkflowArtifactSummary{Name: artifactName, NodeID: node, Direction: it.direction, Optional: it.artifact.Optional}
 		if path != "" {
 			r.Path = &path
 		}
 		var link string
 		var e error
-		if archiveUID := pointerValue(p.ArchiveUID); archiveUID != "" {
-			link, e = c.ArchivedArtifactURL(ns, archiveUID, it.node, it.direction, it.artifact.Name)
+		if archiveUID != "" {
+			link, e = s.client.ArchivedArtifactURL(ns, archiveUID, it.node, it.direction, it.artifact.Name)
 		} else {
-			link, e = c.ArtifactURL(ns, p.Name, it.node, it.direction, it.artifact.Name)
+			link, e = s.client.ArtifactURL(ns, name, it.node, it.direction, it.artifact.Name)
 		}
 		if e == nil && len(link) <= 4096 {
 			r.DownloadURL = &link
@@ -165,14 +155,14 @@ func (s *ArgoService) GetWorkflowArtifacts(ctx context.Context, p *genargo.GetWo
 		res.NextOffset = &next
 	}
 	if res.Truncated {
-		res.Note = strPtr("Results are bounded; truncated indicates another page or shortened fields or omitted links.")
+		res.Note = new("Results are bounded; truncated indicates another page or shortened fields or omitted links.")
 	}
 	return res, nil
 }
 
 func (s *ArgoService) lookupWorkflowData(ctx context.Context, namespace, name, archiveUID string) (*argoapi.WorkflowData, error) {
-	if !safeReadSegment(namespace) || !safeReadSegment(name) || archiveUID != "" && !safeReadSegment(archiveUID) {
-		return nil, invalidInput("namespace, name, and archive_uid must be safe path segments")
+	if archiveUID != "" && argoapi.ValidatePathSegment(archiveUID) != nil {
+		return nil, invalidInput("archive_uid must be a safe path segment")
 	}
 	c, err := s.requireClient()
 	if err != nil {
@@ -185,44 +175,39 @@ func (s *ArgoService) lookupWorkflowData(ctx context.Context, namespace, name, a
 }
 
 func (s *ArgoService) GetWorkflowEvents(ctx context.Context, p *genargo.GetWorkflowEventsPayload) (*genargo.WorkflowEventsResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, name, err := s.resource(p.Namespace, p.Name)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Name) == "" {
-		return nil, invalidInput("name is required")
-	}
-	limit := p.Limit
-	if limit == 0 {
-		limit = 50
+
+	limit, err := collectionLimit(p.Limit, defaultLimit)
+	if err != nil {
+		return nil, err
 	}
 	duration := p.DurationSeconds
 	if duration == 0 {
 		duration = 2
 	}
-	if limit < 1 || limit > 200 || duration < 1 || duration > 10 {
-		return nil, invalidInput("event limit or duration is out of range")
+	if duration < 1 || duration > 10 {
+		return nil, invalidInput("event duration is out of range")
 	}
 	c, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
-	obs, err := c.ObserveWorkflowEvents(ctx, ns, p.Name, limit, time.Duration(duration)*time.Second)
+	obs, err := c.ObserveWorkflowEvents(ctx, ns, name, limit, time.Duration(duration)*time.Second)
 	if err != nil {
-		return nil, mapNewArgoError(err, argoTarget{action: "observe events for", resource: "Workflow", namespace: ns, name: p.Name, listTool: "list_workflows"})
+		return nil, mapNewArgoError(err, argoTarget{action: "observe events for", resource: "Workflow", namespace: ns, name: name, listTool: "list_workflows"})
 	}
 	events := make([]*genargo.WorkflowEventSummary, 0, len(obs.Events))
 	fields := false
 	for _, e := range obs.Events {
 		msg, tr := truncateUTF8(e.Message, 4096)
 		fields = fields || tr
-		r := &genargo.WorkflowEventSummary{Type: e.Type, Count: e.Count}
-		setPtr(&r.Reason, e.Reason)
-		setPtr(&r.Message, msg)
-		setPtr(&r.FirstTimestamp, e.FirstTimestamp)
-		setPtr(&r.LastTimestamp, e.LastTimestamp)
-		setPtr(&r.EventTime, e.EventTime)
-		events = append(events, r)
+		events = append(events, &genargo.WorkflowEventSummary{
+			Type: e.Type, Count: e.Count, Reason: optional(e.Reason), Message: optional(msg),
+			FirstTimestamp: optional(e.FirstTimestamp), LastTimestamp: optional(e.LastTimestamp), EventTime: optional(e.EventTime),
+		})
 	}
 	note := "Observed live events for the bounded collection window; this is not historical event listing."
 	if obs.LimitReached {
@@ -232,13 +217,13 @@ func (s *ArgoService) GetWorkflowEvents(ctx context.Context, p *genargo.GetWorkf
 }
 
 func (s *ArgoService) ListArchivedWorkflows(ctx context.Context, p *genargo.ListArchivedWorkflowsPayload) (*genargo.ListArchivedWorkflowsResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, err := s.namespace(p.Namespace)
+	if err != nil {
 		return nil, err
 	}
-	limit := p.Limit
-	if limit == 0 {
-		limit = 50
+	limit, err := collectionLimit(p.Limit, defaultLimit)
+	if err != nil {
+		return nil, err
 	}
 	c, err := s.requireClient()
 	if err != nil {
@@ -253,20 +238,18 @@ func (s *ArgoService) ListArchivedWorkflows(ctx context.Context, p *genargo.List
 		d := x.Detail
 		items = append(items, &genargo.ArchivedWorkflowSummary{UID: x.UID, Name: d.Summary.Name, Namespace: d.Summary.Namespace, Status: d.Summary.Status, StartedAt: optional(d.Summary.StartedAt), FinishedAt: optional(d.Summary.FinishedAt)})
 	}
-	res := &genargo.ListArchivedWorkflowsResult{Workflows: items, Count: len(items), HasMore: page.Continue != ""}
-	if page.Continue != "" {
-		res.Continue = &page.Continue
-	}
-	return res, nil
+	return &genargo.ListArchivedWorkflowsResult{
+		Workflows: items, Count: len(items), HasMore: page.Continue != "", Continue: optional(page.Continue),
+	}, nil
 }
 
 func (s *ArgoService) GetArchivedWorkflow(ctx context.Context, p *genargo.GetArchivedWorkflowPayload) (*genargo.ArchivedWorkflowDetailResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, err := s.namespace(p.Namespace)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.UID) == "" {
-		return nil, invalidInput("uid is required")
+	if argoapi.ValidatePathSegment(p.UID) != nil {
+		return nil, invalidInput("uid must be a safe path segment")
 	}
 	c, err := s.requireClient()
 	if err != nil {
@@ -290,8 +273,8 @@ func (s *ArgoService) GetArchivedWorkflow(ctx context.Context, p *genargo.GetArc
 }
 
 func (s *ArgoService) LintWorkflow(ctx context.Context, p *genargo.LintWorkflowPayload) (*genargo.LintResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, err := s.namespace(p.Namespace)
+	if err != nil {
 		return nil, err
 	}
 	manifest, name, err := validateManifest(p.ManifestJSON, "Workflow", ns, false)
@@ -320,8 +303,9 @@ func (s *ArgoService) LintWorkflowTemplate(ctx context.Context, p *genargo.LintW
 	ns := ""
 	kind := "ClusterWorkflowTemplate"
 	if !cluster {
-		ns = s.namespace(p.Namespace)
-		if err := s.authorizeNamespace(ns); err != nil {
+		var err error
+		ns, err = s.namespace(p.Namespace)
+		if err != nil {
 			return nil, err
 		}
 		kind = "WorkflowTemplate"
@@ -359,18 +343,21 @@ func (s *ArgoService) SubmitWorkflowTemplate(ctx context.Context, p *genargo.Sub
 	}
 	return s.submit(ctx, p.Namespace, p.TemplateName, kind, p.Parameters)
 }
+
 func (s *ArgoService) TriggerCronWorkflow(ctx context.Context, p *genargo.TriggerCronWorkflowPayload) (*genargo.CreatedWorkflowResult, error) {
 	return s.submit(ctx, p.Namespace, p.Name, "CronWorkflow", p.Parameters)
 }
+
 func (s *ArgoService) submit(ctx context.Context, nsPtr *string, name, kind string, params map[string]string) (*genargo.CreatedWorkflowResult, error) {
-	ns := s.namespace(nsPtr)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, err := s.namespace(nsPtr)
+	if err != nil {
 		return nil, err
 	}
+	name = strings.TrimSpace(name)
 	if !s.policy.AllowMutations {
-		return nilOrDenied(kind, ns, name), nil
+		return deniedCreation(kind, ns, name), nil
 	}
-	if err := validateNameAndParameters(name, params); err != nil {
+	if err = validateNameAndParameters(name, params); err != nil {
 		return nil, err
 	}
 	c, err := s.requireClient()
@@ -387,25 +374,19 @@ func (s *ArgoService) submit(ctx context.Context, nsPtr *string, name, kind stri
 func (s *ArgoService) SuspendWorkflow(ctx context.Context, p *genargo.SuspendWorkflowPayload) (*genargo.ActionResult, error) {
 	return s.setSuspended(ctx, p.Namespace, p.Name, true)
 }
+
 func (s *ArgoService) ResumeWorkflow(ctx context.Context, p *genargo.ResumeWorkflowPayload) (*genargo.ActionResult, error) {
 	return s.setSuspended(ctx, p.Namespace, p.Name, false)
 }
+
 func (s *ArgoService) setSuspended(ctx context.Context, nsPtr *string, name string, suspended bool) (*genargo.ActionResult, error) {
-	ns := s.namespace(nsPtr)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, name, err := s.resource(nsPtr, name)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(name) == "" {
-		return nil, invalidInput("name is required")
-	}
-	action := "resume"
-	completedAction := "resumed"
-	if suspended {
-		action = "suspend"
-		completedAction = "suspended"
-	}
+	action := suspensionAction(suspended)
 	if !s.policy.AllowMutations {
-		return deniedActionResult(action+"_workflow", "MCP_ALLOW_MUTATIONS", ns, name), nil
+		return deniedActionResult(action+"_workflow", false, ns, name), nil
 	}
 	c, err := s.requireClient()
 	if err != nil {
@@ -414,53 +395,47 @@ func (s *ArgoService) setSuspended(ctx context.Context, nsPtr *string, name stri
 	if err := c.SetWorkflowSuspended(ctx, ns, name, suspended); err != nil {
 		return nil, mapMutationError(err, argoTarget{action: action, resource: "Workflow", namespace: ns, name: name, listTool: "list_workflows"})
 	}
-	return actionResult("ok", fmt.Sprintf("Workflow %q in namespace %q was %s.", name, ns, completedAction), ns, name), nil
+	return actionResult("ok", fmt.Sprintf("Workflow %q in namespace %q was %s.", name, ns, suspensionVerb(suspended)), ns, name), nil
 }
 
 func (s *ArgoService) ResubmitWorkflow(ctx context.Context, p *genargo.ResubmitWorkflowPayload) (*genargo.CreatedWorkflowResult, error) {
-	ns := s.namespace(p.Namespace)
-	if err := s.authorizeNamespace(ns); err != nil {
+	ns, err := s.namespace(p.Namespace)
+	if err != nil {
 		return nil, err
 	}
+	name := strings.TrimSpace(p.Name)
 	if !s.policy.AllowMutations {
-		return nilOrDenied("resubmit_workflow", ns, p.Name), nil
+		return deniedCreation("resubmit_workflow", ns, name), nil
 	}
-	if err := validateNameAndParameters(p.Name, p.Parameters); err != nil {
+	if err = validateNameAndParameters(name, p.Parameters); err != nil {
 		return nil, err
 	}
 	c, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
-	summary, err := c.ResubmitWorkflow(ctx, ns, p.Name, p.Memoized, p.Parameters)
+	summary, err := c.ResubmitWorkflow(ctx, ns, name, p.Memoized, p.Parameters)
 	if err != nil {
-		return nil, mapMutationError(err, argoTarget{action: "resubmit", resource: "Workflow", namespace: ns, name: p.Name, listTool: "list_workflows"})
+		return nil, mapMutationError(err, argoTarget{action: "resubmit", resource: "Workflow", namespace: ns, name: name, listTool: "list_workflows"})
 	}
-	return created(summary, fmt.Sprintf("Workflow %q was resubmitted as Workflow %q.", p.Name, summary.Name)), nil
+	return created(summary, fmt.Sprintf("Workflow %q was resubmitted as Workflow %q.", name, summary.Name)), nil
 }
 
 func boundedDiagnostic(offset, limit int) (int, error) {
 	if offset < 0 {
 		return 0, invalidInput("offset must be non-negative")
 	}
-	if limit == 0 {
-		limit = 50
-	}
-	if limit < 1 || limit > 200 {
-		return 0, invalidInput("limit must be between 1 and 200")
-	}
-	return limit, nil
+	return collectionLimit(limit, defaultLimit)
 }
+
 func slicePage[T any](items []T, offset, limit int) ([]T, bool) {
 	if offset >= len(items) {
 		return []T{}, false
 	}
-	end := offset + limit
-	if end > len(items) {
-		end = len(items)
-	}
+	end := min(offset+limit, len(items))
 	return items[offset:end], end < len(items)
 }
+
 func truncateUTF8(s string, max int) (string, bool) {
 	if len(s) <= max {
 		return s, false
@@ -471,6 +446,7 @@ func truncateUTF8(s string, max int) (string, bool) {
 	}
 	return s[:cut], true
 }
+
 func setString(dst **string, value string, max int, truncated *bool) {
 	v, tr := truncateUTF8(value, max)
 	*truncated = *truncated || tr
@@ -478,17 +454,14 @@ func setString(dst **string, value string, max int, truncated *bool) {
 		*dst = &v
 	}
 }
-func setPtr(dst **string, value string) {
-	if value != "" {
-		*dst = &value
-	}
-}
+
 func optional(value string) *string {
 	if value == "" {
 		return nil
 	}
 	return &value
 }
+
 func boundedMap(in map[string]string) (map[string]string, bool) {
 	return boundedStringMap(in, 20, 1024)
 }
@@ -516,8 +489,9 @@ func boundedStringMap(in map[string]string, maxEntries, maxValueBytes int) (map[
 	}
 	return out, truncated
 }
+
 func validateManifest(text, kind, namespace string, cluster bool) (json.RawMessage, string, error) {
-	if len([]byte(text)) > maxManifestBytes {
+	if len(text) > maxManifestBytes {
 		return nil, "", invalidInput("manifest_json exceeds 256 KiB")
 	}
 	dec := json.NewDecoder(strings.NewReader(text))
@@ -581,7 +555,7 @@ func validateManifest(text, kind, namespace string, cluster bool) (json.RawMessa
 	if err != nil {
 		return nil, "", invalidInput("manifest cannot be encoded")
 	}
-	if name != "" {
+	if strings.TrimSpace(name) != "" {
 		return data, name, nil
 	}
 	return data, generateName, nil
@@ -592,15 +566,16 @@ func manifestString(metadata map[string]json.RawMessage, key string) (string, bo
 	if !present {
 		return "", false, nil
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return "", true, invalidInput("manifest metadata." + key + " must be a string")
 	}
-	return value, true, nil
+	return *value, true, nil
 }
+
 func validateNameAndParameters(name string, params map[string]string) error {
-	if strings.TrimSpace(name) == "" {
-		return invalidInput("name is required")
+	if _, err := resourceName(name); err != nil {
+		return err
 	}
 	if len(params) > 128 {
 		return invalidInput("parameters exceed 128 entries")
@@ -617,17 +592,21 @@ func validateNameAndParameters(name string, params map[string]string) error {
 	}
 	return nil
 }
+
 func created(x *argoapi.WorkflowSummary, message string) *genargo.CreatedWorkflowResult {
 	return &genargo.CreatedWorkflowResult{Status: "ok", Message: message, Workflow: workflowSummary(x)}
 }
+
 func workflowSummary(x *argoapi.WorkflowSummary) *genargo.WorkflowSummary {
-	r := &genargo.WorkflowSummary{Name: x.Name, Namespace: x.Namespace, Status: x.Status}
-	setPtr(&r.Progress, x.Progress)
-	setPtr(&r.StartedAt, x.StartedAt)
-	setPtr(&r.FinishedAt, x.FinishedAt)
-	return r
+	return &genargo.WorkflowSummary{
+		Name: x.Name, Namespace: x.Namespace, Status: x.Status,
+		Progress: optional(x.Progress), StartedAt: optional(x.StartedAt), FinishedAt: optional(x.FinishedAt),
+		Duration: formatDuration(x.StartedAt, x.FinishedAt),
+	}
 }
-func nilOrDenied(tool, ns, name string) *genargo.CreatedWorkflowResult {
+
+func deniedCreation(tool, ns, name string) *genargo.CreatedWorkflowResult {
 	return &genargo.CreatedWorkflowResult{Status: "denied", Message: fmt.Sprintf("%s is disabled by server policy.", tool), Workflow: &genargo.WorkflowSummary{Name: name, Namespace: ns, Status: "not_created"}}
 }
+
 func invalidInput(message string) error { return genargo.MakeInvalidInput(fmt.Errorf("%s", message)) }

@@ -2,13 +2,11 @@ package argoapi
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -36,22 +34,6 @@ type eventFrame struct {
 	err   error
 }
 
-type eventGatewayField struct {
-	value   json.RawMessage
-	present bool
-}
-
-func (f *eventGatewayField) UnmarshalJSON(data []byte) error {
-	f.present = true
-	f.value = append(f.value[:0], data...)
-	return nil
-}
-
-type eventGatewayEnvelope struct {
-	Result eventGatewayField `json:"result"`
-	Error  eventGatewayField `json:"error"`
-}
-
 func (c *Client) ObserveWorkflowEvents(ctx context.Context, namespace, name string, limit int, duration time.Duration) (out EventObservation, resultErr error) {
 	if limit < 1 || limit > 200 {
 		return EventObservation{}, fmt.Errorf("event limit must be between 1 and 200")
@@ -59,11 +41,11 @@ func (c *Client) ObserveWorkflowEvents(ctx context.Context, namespace, name stri
 	if duration < time.Second || duration > 10*time.Second {
 		return EventObservation{}, fmt.Errorf("event duration must be between 1 and 10 seconds")
 	}
-	wf, err := c.GetWorkflowData(ctx, namespace, name)
+	wf, err := c.getWorkflow(ctx, namespace, name)
 	if err != nil {
 		return EventObservation{}, err
 	}
-	if wf.UID == "" {
+	if wf.Metadata.UID == "" {
 		return EventObservation{}, fmt.Errorf("workflow UID is missing")
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
@@ -72,7 +54,7 @@ func (c *Client) ObserveWorkflowEvents(ctx context.Context, namespace, name stri
 	frames := make(chan eventFrame)
 	bodies := make(chan io.ReadCloser)
 	readerDone := make(chan struct{})
-	go c.readEventWatch(watchCtx, namespace, name, wf.UID, duration, bodies, frames, readerDone)
+	go c.readEventWatch(watchCtx, namespace, name, wf.Metadata.UID, duration, bodies, frames, readerDone)
 	var body io.ReadCloser
 	defer func() {
 		cancel()
@@ -136,7 +118,7 @@ func (c *Client) readEventWatch(ctx context.Context, namespace, name, uid string
 	defer close(done)
 	defer close(bodies)
 	defer close(frames)
-	endpoint := c.baseURL + "/api/v1/stream/events/" + url.PathEscape(namespace)
+	endpoint := c.endpoint("stream", "events", namespace)
 	selector := "involvedObject.uid=" + uid + ",involvedObject.kind=Workflow,involvedObject.name=" + name
 	query := map[string]string{"listOptions.fieldSelector": selector, "listOptions.timeoutSeconds": strconv.Itoa(int(duration/time.Second) + 5)}
 	req, err := c.newRequest(ctx, http.MethodGet, endpoint, query, nil)
@@ -163,20 +145,23 @@ func (c *Client) readEventWatch(ctx context.Context, namespace, name, uid string
 	}
 	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxEventStreamBytes+1))
 	scanner.Buffer(make([]byte, 4096), maxEventFrameBytes)
+	// Count wire bytes, including CRLF delimiters, without counting read-ahead.
 	total := 0
+	scanner.Split(func(data []byte, eof bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, eof)
+		total += advance
+		return advance, token, err
+	})
 	for scanner.Scan() {
-		line := scanner.Bytes()
-		total += len(line) + 1
 		if total > maxEventStreamBytes {
 			sendEventError(ctx, frames, fmt.Errorf("event stream exceeds 1 MiB"))
 			return
 		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] == ':' || bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("id:")) || bytes.HasPrefix(trimmed, []byte("retry:")) {
+		payload := streamPayload(scanner.Bytes())
+		if payload == nil {
 			continue
 		}
-		trimmed = bytes.TrimSpace(bytes.TrimPrefix(trimmed, []byte("data:")))
-		event, err := decodeEventFrame(trimmed)
+		event, err := decodeEventFrame(payload)
 		if err != nil {
 			sendEventError(ctx, frames, err)
 			return
@@ -203,27 +188,18 @@ func sendEventError(ctx context.Context, frames chan<- eventFrame, err error) {
 }
 
 func decodeEventFrame(data []byte) (WorkflowEvent, error) {
-	var envelope eventGatewayEnvelope
+	var envelope struct {
+		Result *models.Event
+		Error  json.RawMessage
+	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return WorkflowEvent{}, fmt.Errorf("decode event stream frame: %w", err)
 	}
-	if envelope.Error.present {
+	if envelope.Error != nil {
 		return WorkflowEvent{}, fmt.Errorf("argo event stream returned an error")
 	}
-	if !envelope.Result.present || bytes.Equal(bytes.TrimSpace(envelope.Result.value), []byte("null")) {
+	if envelope.Result == nil {
 		return WorkflowEvent{}, fmt.Errorf("argo event stream frame has no result")
 	}
-	var payload models.Event
-	if err := json.Unmarshal(envelope.Result.value, &payload); err != nil {
-		return WorkflowEvent{}, fmt.Errorf("decode event result: %w", err)
-	}
-	return WorkflowEvent{
-		Type:           payload.Type,
-		Reason:         payload.Reason,
-		Message:        payload.Message,
-		Count:          payload.Count,
-		FirstTimestamp: payload.FirstTimestamp,
-		LastTimestamp:  payload.LastTimestamp,
-		EventTime:      payload.EventTime,
-	}, nil
+	return WorkflowEvent(*envelope.Result), nil
 }

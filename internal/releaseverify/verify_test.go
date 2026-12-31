@@ -57,7 +57,7 @@ func TestSanitizedEnvironmentExcludesCredentialsAndForcesSafeStdio(t *testing.T)
 			t.Fatalf("sanitized environment contains %s", forbidden)
 		}
 	}
-	for _, required := range []string{"ARGO_MCP_TRANSPORT=stdio", "MCP_AUDIT_ENABLED=false", "MCP_ALLOW_MUTATIONS=false", "MCP_ALLOW_DESTRUCTIVE=false"} {
+	for _, required := range []string{"ARGO_MCP_TRANSPORT=stdio", "MCP_AUDIT_ENABLED=false", "MCP_ALLOW_MUTATIONS=false", "MCP_ALLOW_RETRY=false", "MCP_ALLOW_RESTART_SUCCESSFUL=false", "MCP_ALLOW_DESTRUCTIVE=false"} {
 		if !strings.Contains(env, required) {
 			t.Fatalf("sanitized environment omits %s", required)
 		}

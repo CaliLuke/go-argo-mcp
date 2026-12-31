@@ -95,18 +95,24 @@ func TestStdioRejectsStdoutAudit(t *testing.T) {
 func TestPolicyAndTimeoutConfiguration(t *testing.T) {
 	for _, value := range []string{"", "invalid"} {
 		cfg, err := ConfigFromLookup(lookup(map[string]string{
-			"MCP_ALLOW_MUTATIONS": value, "MCP_ALLOW_DESTRUCTIVE": value, "MCP_REQUIRE_CONFIRMATION": value,
+			"MCP_ALLOW_MUTATIONS":          value,
+			"MCP_ALLOW_RETRY":              value,
+			"MCP_ALLOW_RESTART_SUCCESSFUL": value,
+			"MCP_ALLOW_DESTRUCTIVE":        value,
+			"MCP_REQUIRE_CONFIRMATION":     value,
 		}))
-		if err != nil || cfg.AllowMutations || cfg.AllowDestructive || !cfg.RequireConfirmation {
+		if err != nil || cfg.AllowMutations || cfg.AllowRetry || cfg.AllowRestartSuccessful || cfg.AllowDestructive || !cfg.RequireConfirmation {
 			t.Fatalf("unsafe policy for %q: %+v, %v", value, cfg, err)
 		}
 	}
 	cfg, err := ConfigFromLookup(lookup(map[string]string{
-		"MCP_ALLOW_MUTATIONS": "true", "MCP_REQUIRE_CONFIRMATION": "false",
-		"MCP_NAMESPACES_ALLOW": " default, ci , ,", "MCP_NAMESPACES_DENY": " prod ",
+		"MCP_ALLOW_MUTATIONS":      "true",
+		"MCP_ALLOW_RETRY":          "true",
+		"MCP_REQUIRE_CONFIRMATION": "false",
+		"MCP_NAMESPACES_ALLOW":     " default, ci , ,", "MCP_NAMESPACES_DENY": " prod ",
 		"ARGO_REQUEST_TIMEOUT_SECONDS": "9223372036854775807",
 	}))
-	if err != nil || !cfg.AllowMutations || cfg.AllowDestructive || cfg.RequireConfirmation || !slices.Equal(cfg.AllowedNamespaces, []string{"default", "ci"}) || !slices.Equal(cfg.DeniedNamespaces, []string{"prod"}) || cfg.ArgoRequestTimeout != 30*time.Second {
+	if err != nil || !cfg.AllowMutations || !cfg.AllowRetry || cfg.AllowRestartSuccessful || cfg.AllowDestructive || cfg.RequireConfirmation || !slices.Equal(cfg.AllowedNamespaces, []string{"default", "ci"}) || !slices.Equal(cfg.DeniedNamespaces, []string{"prod"}) || cfg.ArgoRequestTimeout != 30*time.Second {
 		t.Fatalf("incorrect policy or timeout: %+v, %v", cfg, err)
 	}
 }

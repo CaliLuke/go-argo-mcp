@@ -386,7 +386,7 @@ func (s *ArgoService) setSuspended(ctx context.Context, nsPtr *string, name stri
 	}
 	action := suspensionAction(suspended)
 	if !s.policy.AllowMutations {
-		return deniedActionResult(action+"_workflow", false, ns, name), nil
+		return deniedActionResult(action+"_workflow", ns, name), nil
 	}
 	c, err := s.requireClient()
 	if err != nil {

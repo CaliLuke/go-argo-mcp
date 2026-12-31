@@ -26,7 +26,7 @@ The table is the complete tool catalog. The integration test computes its total 
 | Workflows | `suspend_workflow` | Suspend a workflow | false | false | false | `MCP_ALLOW_MUTATIONS` |
 | Workflows | `resume_workflow` | Resume a whole workflow | false | false | false | `MCP_ALLOW_MUTATIONS` |
 | Workflows | `resubmit_workflow` | Create a workflow from an existing workflow | false | false | false | `MCP_ALLOW_MUTATIONS` |
-| Workflows | `retry_workflow` | Preview or retry a workflow | false | true | n/a | `MCP_ALLOW_MUTATIONS+MCP_ALLOW_DESTRUCTIVE` |
+| Workflows | `retry_workflow` | Preview or retry a workflow | false | true | n/a | `MCP_ALLOW_MUTATIONS+MCP_ALLOW_RETRY` |
 | Workflows | `terminate_workflow` | Preview or terminate a workflow | false | true | n/a | `MCP_ALLOW_MUTATIONS+MCP_ALLOW_DESTRUCTIVE` |
 | CronWorkflows | `list_cron_workflows` | List CronWorkflows with cursor pagination | true | false | n/a | `none` |
 | CronWorkflows | `get_cron_workflow` | Get compact CronWorkflow details | true | false | n/a | `none` |
@@ -435,7 +435,9 @@ Configuration references: [Codex MCP commands](https://learn.chatgpt.com/docs/de
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MCP_ALLOW_MUTATIONS` | `false` | Enable mutation tools, including retry and termination when their other safeguards pass |
-| `MCP_ALLOW_DESTRUCTIVE` | `false` | Enable retry and termination when mutation access is also enabled |
+| `MCP_ALLOW_RETRY` | `false` | Enable workflow retries with mutation access |
+| `MCP_ALLOW_RESTART_SUCCESSFUL` | `false` | Allow retries to rerun successful steps |
+| `MCP_ALLOW_DESTRUCTIVE` | `false` | Enable workflow termination with mutation access |
 | `MCP_REQUIRE_CONFIRMATION` | `true` | Require a scoped dry-run token before retry or termination |
 | `MCP_NAMESPACES_ALLOW` | empty/all | Comma-separated namespace allow list; `*` permits all |
 | `MCP_NAMESPACES_DENY` | empty | Comma-separated deny list; deny takes precedence |
@@ -470,7 +472,9 @@ tokens are not written to the audit file.
 
 - Read-only tools work with the defaults. Use exact Kubernetes resource names. Aliases such as `@latest` are rejected.
 - `toggle_cron_suspension`, `submit_workflow_template`, `suspend_workflow`, `resume_workflow`, `resubmit_workflow`, and `trigger_cron_workflow` require `MCP_ALLOW_MUTATIONS=true`.
-- `retry_workflow` and `terminate_workflow` require both `MCP_ALLOW_MUTATIONS=true` and `MCP_ALLOW_DESTRUCTIVE=true`.
+- Since v0.4.0, `retry_workflow` requires `MCP_ALLOW_MUTATIONS=true` and `MCP_ALLOW_RETRY=true`. Existing operators must opt in again after upgrading. Leave `MCP_ALLOW_DESTRUCTIVE=false` to keep termination disabled.
+- Setting `restart_successful=true` additionally requires `MCP_ALLOW_RESTART_SUCCESSFUL=true`. Keep it disabled to avoid repeating completed work. Check `get_server_context` for effective permissions.
+- `terminate_workflow` requires both `MCP_ALLOW_MUTATIONS=true` and `MCP_ALLOW_DESTRUCTIVE=true`.
 - `retry_workflow` defaults to preview mode. Only an explicit `dry_run: false` can dispatch the retry.
 - With confirmation enabled, preview a retry or termination first. Inspect the preview, then repeat the exact action with its one-time token.
 - Use `MCP_NAMESPACES_ALLOW` in shared environments so agents cannot select an unintended namespace. Entries in `MCP_NAMESPACES_DENY` always take precedence.
@@ -571,7 +575,7 @@ requires the CLI version and MCP initialization identity to match. Use the same
 check on a downloaded release binary:
 
 ```sh
-go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.3.5
+go run ./cmd/verify-release -binary /path/to/go-argo-mcp -version 0.4.0
 ```
 
 Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows. The release workflow then renders a checksummed macOS cask and multi-platform formula with `cmd/render-homebrew-formula` and commits both to `CaliLuke/homebrew-tap`. The repository must define a `HOMEBREW_TAP_GITHUB_TOKEN` Actions secret. Use a fine-grained personal access token limited to the `CaliLuke/homebrew-tap` repository with Contents read and write permission and Metadata read permission.
@@ -579,7 +583,7 @@ Pushing a `v*` tag creates GitHub release archives for macOS, Linux, and Windows
 If the binary release succeeded but Homebrew package publication failed, publish the existing release again with:
 
 ```bash
-gh workflow run publish-homebrew.yml -f tag=v0.3.5
+gh workflow run publish-homebrew.yml -f tag=v0.4.0
 ```
 
 This recovery workflow downloads the existing release checksums and does not rebuild or replace the binary release.

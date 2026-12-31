@@ -304,7 +304,8 @@ type RetryWorkflowMCPInput struct {
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name *string `json:"name"`
-	// Also restart successful steps; defaults to false
+	// Also restart successful steps; defaults to false and requires
+	// MCP_ALLOW_RESTART_SUCCESSFUL when true
 	RestartSuccessful *bool `json:"restart_successful,omitzero"`
 	// Preview mode; defaults to true and does not call Argo
 	DryRun *bool `json:"dry_run,omitzero"`
@@ -525,7 +526,7 @@ func decodeRetryWorkflowPayload(raw jsontext.Value) (out *argo.RetryWorkflowPayl
 	if err = validateMCPPayloadRequired(fields, "name", false); err != nil {
 		return out, err
 	}
-	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"confirmation_token\":{\"type\":\"string\",\"description\":\"Single-use token returned by a matching dry-run preview\"},\"dry_run\":{\"type\":\"boolean\",\"description\":\"Preview mode; defaults to true and does not call Argo\"},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"restart_successful\":{\"type\":\"boolean\",\"description\":\"Also restart successful steps; defaults to false\"}},\"additionalProperties\":false}"); err != nil {
+	if err = sdkbridge.ValidateToolArguments(raw, "{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"confirmation_token\":{\"type\":\"string\",\"description\":\"Single-use token returned by a matching dry-run preview\"},\"dry_run\":{\"type\":\"boolean\",\"description\":\"Preview mode; defaults to true and does not call Argo\"},\"name\":{\"type\":\"string\",\"description\":\"Exact workflow name\"},\"namespace\":{\"type\":\"string\",\"description\":\"Kubernetes namespace; defaults to the server's ARGO_NAMESPACE\"},\"restart_successful\":{\"type\":\"boolean\",\"description\":\"Also restart successful steps; defaults to false and requires MCP_ALLOW_RESTART_SUCCESSFUL when true\"}},\"additionalProperties\":false}"); err != nil {
 		return out, err
 	}
 	out = &argo.RetryWorkflowPayload{

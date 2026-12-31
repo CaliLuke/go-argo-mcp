@@ -16,7 +16,7 @@ import (
 )
 
 func TestMissingConfiguration(t *testing.T) {
-	svc := NewArgoService(ArgoServiceConfig{Policy: Policy{AllowMutations: true, AllowDestructive: true}})
+	svc := NewArgoService(ArgoServiceConfig{Policy: Policy{AllowMutations: true, AllowDestructive: true, AllowRetry: true}})
 	check := func(err error) {
 		t.Helper()
 		if e, ok := errors.AsType[*loom.ServiceError](err); !ok || e.Name != "configuration_error" {

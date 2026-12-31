@@ -128,11 +128,13 @@ func newApplication(ctx context.Context, cfg Config, deps dependencies) (*Applic
 		Transport:        string(cfg.Transport),
 		Kubernetes:       kubernetes,
 		Policy: service.Policy{
-			AllowMutations:      cfg.AllowMutations,
-			AllowDestructive:    cfg.AllowDestructive,
-			RequireConfirmation: cfg.RequireConfirmation,
-			AllowedNamespaces:   cfg.AllowedNamespaces,
-			DeniedNamespaces:    cfg.DeniedNamespaces,
+			AllowMutations:         cfg.AllowMutations,
+			AllowRetry:             cfg.AllowRetry,
+			AllowRestartSuccessful: cfg.AllowRestartSuccessful,
+			AllowDestructive:       cfg.AllowDestructive,
+			RequireConfirmation:    cfg.RequireConfirmation,
+			AllowedNamespaces:      cfg.AllowedNamespaces,
+			DeniedNamespaces:       cfg.DeniedNamespaces,
 		},
 	})
 	adapterOptions := &mcpargo.MCPAdapterOptions{

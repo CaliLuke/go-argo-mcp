@@ -467,6 +467,7 @@ func safetySession(t *testing.T, mode appserver.Transport, argoURL string) (*mcp
 		child := startStdioChildWithEnv(t, argoURL, map[string]string{
 			"MCP_ALLOW_MUTATIONS":   "true",
 			"MCP_ALLOW_DESTRUCTIVE": "true",
+			"MCP_ALLOW_RETRY":       "true",
 			"MCP_NAMESPACES_ALLOW":  "argo-ci",
 			"MCP_AUDIT_FILE":        auditPath,
 		})
@@ -493,6 +494,7 @@ func safetySession(t *testing.T, mode appserver.Transport, argoURL string) (*mcp
 		AllowedNamespaces:   []string{"argo-ci"},
 		AllowMutations:      true,
 		AllowDestructive:    true,
+		AllowRetry:          true,
 		RequireConfirmation: true,
 		AuditEnabled:        true,
 		AuditFile:           auditPath,

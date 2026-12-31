@@ -94,6 +94,8 @@ func sanitizedEnvironment() []string {
 		"ARGO_MCP_TRANSPORT=stdio",
 		"MCP_AUDIT_ENABLED=false",
 		"MCP_ALLOW_MUTATIONS=false",
+		"MCP_ALLOW_RETRY=false",
+		"MCP_ALLOW_RESTART_SUCCESSFUL=false",
 		"MCP_ALLOW_DESTRUCTIVE=false",
 		"MCP_REQUIRE_CONFIRMATION=true",
 	)

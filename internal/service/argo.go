@@ -25,12 +25,18 @@ const (
 )
 
 type Policy struct {
-	AllowMutations      bool
-	AllowDestructive    bool
-	RequireConfirmation bool
-	AllowedNamespaces   []string
-	DeniedNamespaces    []string
+	AllowMutations         bool
+	AllowRetry             bool
+	AllowRestartSuccessful bool
+	AllowDestructive       bool
+	RequireConfirmation    bool
+	AllowedNamespaces      []string
+	DeniedNamespaces       []string
 }
+
+func (p Policy) canRetry() bool             { return p.AllowMutations && p.AllowRetry }
+func (p Policy) canRestartSuccessful() bool { return p.canRetry() && p.AllowRestartSuccessful }
+func (p Policy) canTerminate() bool         { return p.AllowMutations && p.AllowDestructive }
 
 type ArgoService struct {
 	client           *argoapi.Client
@@ -174,8 +180,8 @@ func (s *ArgoService) TerminateWorkflow(ctx context.Context, payload *genargo.Te
 	if reason == "" {
 		return nil, invalidInput("reason is required")
 	}
-	if !s.policy.AllowMutations || !s.policy.AllowDestructive {
-		return deniedActionResult("terminate_workflow", true, namespace, name), nil
+	if !s.policy.canTerminate() {
+		return deniedActionResult("terminate_workflow", namespace, name, "MCP_ALLOW_DESTRUCTIVE"), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -205,14 +211,17 @@ func (s *ArgoService) RetryWorkflow(ctx context.Context, payload *genargo.RetryW
 	if err != nil {
 		return nil, err
 	}
-	if !s.policy.AllowMutations || !s.policy.AllowDestructive {
-		return deniedActionResult("retry_workflow", true, namespace, name), nil
+	restartSuccessful := payload.RestartSuccessful != nil && *payload.RestartSuccessful
+	if restartSuccessful && !s.policy.canRestartSuccessful() {
+		return deniedActionResult("retry_workflow", namespace, name, "MCP_ALLOW_RETRY", "MCP_ALLOW_RESTART_SUCCESSFUL"), nil
+	}
+	if !s.policy.canRetry() {
+		return deniedActionResult("retry_workflow", namespace, name, "MCP_ALLOW_RETRY"), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
 		return nil, err
 	}
-	restartSuccessful := payload.RestartSuccessful != nil && *payload.RestartSuccessful
 	scope := fmt.Sprintf("retry_workflow:restart_successful=%t", restartSuccessful)
 	if payload.DryRun == nil || *payload.DryRun {
 		res := actionResult("dry_run", fmt.Sprintf("Retry preview generated for Workflow %q in namespace %q; no Argo request was made.", name, namespace), namespace, name)
@@ -323,7 +332,7 @@ func (s *ArgoService) ToggleCronSuspension(ctx context.Context, payload *genargo
 		return nil, err
 	}
 	if !s.policy.AllowMutations {
-		return deniedActionResult("toggle_cron_suspension", false, namespace, name), nil
+		return deniedActionResult("toggle_cron_suspension", namespace, name), nil
 	}
 	client, err := s.requireClient()
 	if err != nil {
@@ -702,11 +711,11 @@ func actionResult(status, message, namespace, name string) *genargo.ActionResult
 	}
 }
 
-func deniedActionResult(toolName string, destructive bool, namespace, name string) *genargo.ActionResult {
+func deniedActionResult(toolName, namespace, name string, flags ...string) *genargo.ActionResult {
 	res := actionResult("denied", fmt.Sprintf("%s is disabled by server policy.", toolName), namespace, name)
 	settings := "MCP_ALLOW_MUTATIONS=true"
-	if destructive {
-		settings += " and MCP_ALLOW_DESTRUCTIVE=true"
+	for _, flag := range flags {
+		settings += " and " + flag + "=true"
 	}
 	res.Instructions = new("Ask the server operator to set " + settings + " and restart the server. No Argo request was made.")
 	return res

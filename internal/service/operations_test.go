@@ -18,12 +18,12 @@ import (
 	"github.com/CaliLuke/go-argo-mcp/internal/confirmation"
 )
 
-func TestRetryRequiresBothFlagsAndExplicitFalse(t *testing.T) {
+func TestRetryRequiresIndependentOptInAndExplicitFalse(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(`{}`)) }))
 	defer server.Close()
 	dry := false
-	for _, policy := range []Policy{{}, {AllowMutations: true}, {AllowDestructive: true}} {
+	for _, policy := range []Policy{{}, {AllowMutations: true}, {AllowRetry: true}, {AllowMutations: true, AllowDestructive: true}, {AllowMutations: true, AllowRestartSuccessful: true}} {
 		svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: policy})
 		result, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build", DryRun: &dry})
 		if err != nil || result.Status != "denied" {
@@ -33,7 +33,13 @@ func TestRetryRequiresBothFlagsAndExplicitFalse(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("denied/preview retries made %d calls", calls.Load())
 	}
-	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: false}})
+	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: Policy{AllowMutations: true, AllowRetry: true, RequireConfirmation: false}})
+	for _, mode := range []*bool{nil, &dry} {
+		denied, err := svc.RetryWorkflow(t.Context(), &genargo.RetryWorkflowPayload{Name: "build", RestartSuccessful: new(true), DryRun: mode})
+		if err != nil || denied.Status != "denied" || denied.ConfirmationToken != nil || !strings.Contains(*denied.Instructions, "MCP_ALLOW_RESTART_SUCCESSFUL=true") {
+			t.Fatalf("successful steps were not protected: %#v %v", denied, err)
+		}
+	}
 	preview, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build"})
 	if err != nil || preview.Status != "dry_run" || preview.ConfirmationToken != nil || preview.Instructions == nil || strings.Contains(*preview.Instructions, "token") || calls.Load() != 0 {
 		t.Fatalf("preview=%#v calls=%d err=%v", preview, calls.Load(), err)
@@ -50,7 +56,7 @@ func TestRetryConfirmationIsScopedAndSingleUse(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(`{}`)) }))
 	defer server.Close()
-	policy := Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: true}
+	policy := Policy{AllowMutations: true, AllowRetry: true, AllowRestartSuccessful: true, RequireConfirmation: true}
 	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: policy})
 	restart := true
 	preview, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build", RestartSuccessful: &restart})
@@ -90,7 +96,7 @@ func TestRetryConfirmationExpires(t *testing.T) {
 	manager := confirmation.New(confirmation.Config{TTL: time.Second, Now: func() time.Time { return now }})
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("expired token reached Argo") }))
 	defer server.Close()
-	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: true}, Confirmations: manager})
+	svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: Policy{AllowMutations: true, AllowRetry: true, RequireConfirmation: true}, Confirmations: manager})
 	preview, err := svc.RetryWorkflow(context.Background(), &genargo.RetryWorkflowPayload{Name: "build"})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +113,7 @@ func TestTerminationRequiresMutationAndDestructiveFlags(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = w.Write([]byte(`{}`)) }))
 	defer server.Close()
 	dry := false
-	for _, policy := range []Policy{{AllowDestructive: true}, {AllowMutations: true}} {
+	for _, policy := range []Policy{{AllowDestructive: true}, {AllowMutations: true}, {AllowMutations: true, AllowRetry: true, AllowRestartSuccessful: true}} {
 		svc := NewArgoService(ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: server.URL}), Policy: policy})
 		result, err := svc.TerminateWorkflow(context.Background(), &genargo.TerminateWorkflowPayload{Name: "build", Reason: "stuck", DryRun: &dry})
 		if err != nil || result.Status != "denied" {
@@ -242,5 +248,22 @@ func TestEveryNewReadMethodMapsConflictToInvalidState(t *testing.T) {
 				t.Fatalf("error=%#v", err)
 			}
 		})
+	}
+}
+
+func TestServerContextReportsEffectiveRetryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		policy                    Policy
+		retry, restart, terminate bool
+	}{
+		{Policy{AllowRetry: true, AllowRestartSuccessful: true, AllowDestructive: true}, false, false, false},
+		{Policy{AllowMutations: true, AllowDestructive: true}, false, false, true},
+		{Policy{AllowMutations: true, AllowRetry: true}, true, false, false},
+		{Policy{AllowMutations: true, AllowRetry: true, AllowRestartSuccessful: true}, true, true, false},
+	} {
+		got, err := NewArgoService(ArgoServiceConfig{Policy: tc.policy}).GetServerContext(t.Context())
+		if err != nil || got.AllowRetry != tc.retry || got.AllowRestartSuccessful != tc.restart || got.AllowDestructive != tc.terminate {
+			t.Fatalf("policy=%+v context=%+v err=%v", tc.policy, got, err)
+		}
 	}
 }

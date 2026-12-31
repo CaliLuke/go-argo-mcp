@@ -35,11 +35,13 @@ type Config struct {
 	KubernetesToken        string
 	KubernetesCAPEM        string
 
-	AllowMutations      bool
-	AllowDestructive    bool
-	RequireConfirmation bool
-	AllowedNamespaces   []string
-	DeniedNamespaces    []string
+	AllowMutations         bool
+	AllowRetry             bool
+	AllowRestartSuccessful bool
+	AllowDestructive       bool
+	RequireConfirmation    bool
+	AllowedNamespaces      []string
+	DeniedNamespaces       []string
 
 	AuditEnabled bool
 	AuditFile    string
@@ -81,6 +83,8 @@ func ConfigFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		KubernetesToken:        envValue(lookup, "KUBERNETES_TOKEN"),
 		KubernetesCAPEM:        envValue(lookup, "KUBERNETES_CA_PEM"),
 		AllowMutations:         envBool(lookup, "MCP_ALLOW_MUTATIONS", false),
+		AllowRetry:             envBool(lookup, "MCP_ALLOW_RETRY", false),
+		AllowRestartSuccessful: envBool(lookup, "MCP_ALLOW_RESTART_SUCCESSFUL", false),
 		AllowDestructive:       envBool(lookup, "MCP_ALLOW_DESTRUCTIVE", false),
 		RequireConfirmation:    envBool(lookup, "MCP_REQUIRE_CONFIRMATION", true),
 		AllowedNamespaces:      envCSV(lookup, "MCP_NAMESPACES_ALLOW"),

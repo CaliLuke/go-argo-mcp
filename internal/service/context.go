@@ -16,8 +16,12 @@ func (s *ArgoService) GetServerContext(ctx context.Context) (*genargo.ServerCont
 		BuildVersion: s.buildVersion, McpVersion: version.MCPVersion, Transport: s.transport,
 		DefaultNamespace:  s.defaultNamespace,
 		AllowedNamespaces: append([]string{}, s.policy.AllowedNamespaces...), DeniedNamespaces: append([]string{}, s.policy.DeniedNamespaces...),
-		AllowMutations: s.policy.AllowMutations, AllowDestructive: s.policy.AllowDestructive, RequireConfirmation: s.policy.RequireConfirmation,
-		ArgoConfigured: s.client.Enabled(), KubernetesConfigured: s.kubernetes != nil,
+		AllowMutations:         s.policy.AllowMutations,
+		AllowRetry:             s.policy.canRetry(),
+		AllowRestartSuccessful: s.policy.canRestartSuccessful(),
+		AllowDestructive:       s.policy.canTerminate(),
+		RequireConfirmation:    s.policy.RequireConfirmation,
+		ArgoConfigured:         s.client.Enabled(), KubernetesConfigured: s.kubernetes != nil,
 		ArgoStatus: "unconfigured", Note: "Namespace policy is local server configuration and is not a Kubernetes RBAC enumeration.",
 	}
 	if !result.ArgoConfigured {

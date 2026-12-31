@@ -380,7 +380,9 @@ var ServerContextResult = Type("ServerContextResult", func() {
 	Attribute("allowed_namespaces", ArrayOf(String), "Configured namespace allow list")
 	Attribute("denied_namespaces", ArrayOf(String), "Configured namespace deny list")
 	Attribute("allow_mutations", Boolean, "Whether mutations are enabled")
-	Attribute("allow_destructive", Boolean, "Whether destructive mutations are enabled")
+	Attribute("allow_retry", Boolean, "Whether workflow retry is enabled with mutation access")
+	Attribute("allow_restart_successful", Boolean, "Whether retries can also restart successful steps")
+	Attribute("allow_destructive", Boolean, "Whether workflow termination is enabled with mutation access")
 	Attribute("require_confirmation", Boolean, "Whether destructive confirmation is required")
 	Attribute("argo_configured", Boolean, "Whether Argo is configured")
 	Attribute("kubernetes_configured", Boolean, "Whether Kubernetes diagnostics are configured")
@@ -391,7 +393,7 @@ var ServerContextResult = Type("ServerContextResult", func() {
 	Attribute("argo_http_status", Int, "Upstream HTTP status when a failed version probe received a response")
 	Attribute("argo_version", String, "Upstream Argo version")
 	Attribute("note", String, "Namespace policy and upstream-status context")
-	Required("build_version", "mcp_version", "transport", "default_namespace", "allowed_namespaces", "denied_namespaces", "allow_mutations", "allow_destructive", "require_confirmation", "argo_configured", "kubernetes_configured", "argo_status", "note")
+	Required("build_version", "mcp_version", "transport", "default_namespace", "allowed_namespaces", "denied_namespaces", "allow_mutations", "allow_retry", "allow_restart_successful", "allow_destructive", "require_confirmation", "argo_configured", "kubernetes_configured", "argo_status", "note")
 })
 
 var LintResult = Type("LintResult", func() {
@@ -622,13 +624,13 @@ var _ = Service("argo", func() {
 		Payload(func() {
 			namespaceInput()
 			Attribute("name", String, "Exact workflow name")
-			Attribute("restart_successful", Boolean, "Also restart successful steps; defaults to false")
+			Attribute("restart_successful", Boolean, "Also restart successful steps; defaults to false and requires MCP_ALLOW_RESTART_SUCCESSFUL when true")
 			Attribute("dry_run", Boolean, "Preview mode; defaults to true and does not call Argo")
 			Attribute("confirmation_token", String, "Single-use token returned by a matching dry-run preview")
 			Required("name")
 		})
 		Result(ActionResult)
-		Tool("retry_workflow", "Preview or retry a workflow; requires MCP_ALLOW_MUTATIONS and MCP_ALLOW_DESTRUCTIVE")
+		Tool("retry_workflow", "Preview or retry a workflow; requires MCP_ALLOW_MUTATIONS and MCP_ALLOW_RETRY")
 	})
 
 	Method("ListCronWorkflows", func() {

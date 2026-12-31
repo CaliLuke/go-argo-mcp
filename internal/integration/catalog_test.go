@@ -174,7 +174,10 @@ func parseDocumentedTools(t *testing.T, readme string) map[string]documentedTool
 		if !readOnly && !strings.Contains(guard, "MCP_ALLOW_MUTATIONS") {
 			t.Fatalf("mutation tool %s must require MCP_ALLOW_MUTATIONS", name)
 		}
-		if destructive != strings.Contains(guard, "MCP_ALLOW_DESTRUCTIVE") {
+		if name == "retry_workflow" && guard != "MCP_ALLOW_MUTATIONS+MCP_ALLOW_RETRY" {
+			t.Fatalf("unexpected retry guard %q", guard)
+		}
+		if destructive != (name == "retry_workflow" || strings.Contains(guard, "MCP_ALLOW_DESTRUCTIVE")) {
 			t.Fatalf("tool %s has inconsistent destructiveHint and guard %q", name, guard)
 		}
 		tools[name] = documentedTool{readOnly: readOnly, destructive: destructive, idempotent: idempotent, guard: guard}

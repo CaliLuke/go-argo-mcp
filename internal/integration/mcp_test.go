@@ -247,7 +247,10 @@ func TestWorkflowToolsThroughSDK(t *testing.T) {
 				}
 				if call.name != "submit_workflow_template" && call.name != "resubmit_workflow" && call.name != "trigger_cron_workflow" {
 					setting := "MCP_ALLOW_MUTATIONS=true"
-					if call.name == "terminate_workflow" || call.name == "retry_workflow" {
+					switch call.name {
+					case "retry_workflow":
+						setting = "MCP_ALLOW_RETRY=true"
+					case "terminate_workflow":
 						setting = "MCP_ALLOW_DESTRUCTIVE=true"
 					}
 					instructions, _ := output["instructions"].(string)
@@ -316,10 +319,12 @@ func TestMutationToolsCallArgoOnlyWhenEnabledAndConfirmed(t *testing.T) {
 		Client:           argoapi.New(argoapi.Config{BaseURL: argo.URL}),
 		DefaultNamespace: "argo-ci",
 		Policy: service.Policy{
-			AllowMutations:      true,
-			AllowDestructive:    true,
-			RequireConfirmation: true,
-			AllowedNamespaces:   []string{"argo-ci"},
+			AllowMutations:         true,
+			AllowDestructive:       true,
+			AllowRetry:             true,
+			AllowRestartSuccessful: true,
+			RequireConfirmation:    true,
+			AllowedNamespaces:      []string{"argo-ci"},
 		},
 	})
 	session := sdkSession(t, svc)
@@ -384,7 +389,8 @@ func TestExpandedGeneratedBoundsRejectBeforeArgo(t *testing.T) {
 	var calls atomic.Int32
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); simulatedArgo(w, r) }))
 	defer argo.Close()
-	svc := service.NewArgoService(service.ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: argo.URL}), DefaultNamespace: "argo-ci", Policy: service.Policy{AllowMutations: true, AllowDestructive: true, RequireConfirmation: false}})
+	svc := service.NewArgoService(service.ArgoServiceConfig{Client: argoapi.New(argoapi.Config{BaseURL: argo.URL}), DefaultNamespace: "argo-ci", Policy: service.Policy{AllowMutations: true,
+		AllowRetry: true, AllowDestructive: true, RequireConfirmation: false}})
 	session := sdkSession(t, svc)
 	ctx := testContext(t)
 	for _, tool := range []string{"get_workflow_nodes", "get_workflow_events", "list_archived_workflows", "get_workflow_artifacts"} {

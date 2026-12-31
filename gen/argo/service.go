@@ -796,7 +796,8 @@ type RetryWorkflowPayload struct {
 	Namespace *string `json:"namespace,omitzero"`
 	// Exact workflow name
 	Name string `json:"name"`
-	// Also restart successful steps; defaults to false
+	// Also restart successful steps; defaults to false and requires
+	// MCP_ALLOW_RESTART_SUCCESSFUL when true
 	RestartSuccessful *bool `json:"restart_successful,omitzero"`
 	// Preview mode; defaults to true and does not call Argo
 	DryRun *bool `json:"dry_run,omitzero"`
@@ -821,7 +822,11 @@ type ServerContextResult struct {
 	DeniedNamespaces []string `json:"denied_namespaces"`
 	// Whether mutations are enabled
 	AllowMutations bool `json:"allow_mutations"`
-	// Whether destructive mutations are enabled
+	// Whether workflow retry is enabled with mutation access
+	AllowRetry bool `json:"allow_retry"`
+	// Whether retries can also restart successful steps
+	AllowRestartSuccessful bool `json:"allow_restart_successful"`
+	// Whether workflow termination is enabled with mutation access
 	AllowDestructive bool `json:"allow_destructive"`
 	// Whether destructive confirmation is required
 	RequireConfirmation bool `json:"require_confirmation"`
